@@ -187,8 +187,12 @@ class MainWindow(FluentWindow):
         if not matches:
             self.show_warning("请先在比赛列表中单击选中（高亮）要查看的比赛。")
             return
+        self.view_match(matches[0])
+
+    def view_match(self, match: Match, *_args) -> None:
+        """查看某场比赛：立即跳转到「对局详情」页并加载。"""
         self.stackedWidget.setCurrentWidget(self.detail_page)
-        self.load_match(matches[0])
+        self.load_match(match)
 
     def load_match(self, match: Match, *_args) -> None:
         """加载比赛详情（有缓存直接展示，否则后台解析）。"""

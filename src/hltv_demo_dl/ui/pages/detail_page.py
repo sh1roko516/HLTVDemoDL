@@ -77,9 +77,11 @@ class DetailPage(QWidget):
         self.map_table = TableWidget(self)
         self.map_table.setColumnCount(3)
         self.map_table.setHorizontalHeaderLabels(["地图", "比分", "Demo"])
-        self.map_table.horizontalHeader().setSectionResizeMode(
-            COL_MAP, QHeaderView.ResizeMode.Stretch
-        )
+        header = self.map_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        for col, width in ((COL_MAP, 200), (COL_SCORE, 100), (COL_DEMO, 300)):
+            self.map_table.setColumnWidth(col, width)
         self.map_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )

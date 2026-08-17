@@ -84,15 +84,18 @@ class MatchesPage(QWidget):
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
 
-        # 比赛列表
+        # 比赛列表（所有列可自由拖动调整宽度）
         self.match_table = TableWidget(self)
         self.match_table.setColumnCount(6)
         self.match_table.setHorizontalHeaderLabels(
             ["选择", "比赛", "日期", "赛制", "比分", "本地状态"]
         )
-        self.match_table.horizontalHeader().setSectionResizeMode(
-            COL_NAME, QHeaderView.ResizeMode.Stretch
-        )
+        header = self.match_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        for col, width in ((COL_CHECK, 60), (COL_NAME, 280), (COL_DATE, 130),
+                           (COL_BO, 70), (COL_SCORE, 90), (COL_LOCAL, 110)):
+            self.match_table.setColumnWidth(col, width)
         self.match_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -189,10 +192,10 @@ class MatchesPage(QWidget):
         return out
 
     def _on_row_double_clicked(self, item) -> None:
-        """双击比赛行 -> 查看该比赛对局。"""
+        """双击比赛行 -> 查看该比赛对局（自动跳转）。"""
         match = self.match_table.item(item.row(), COL_NAME).data(DATA_ROLE)
         if isinstance(match, Match):
-            self.win.load_match(match)
+            self.win.view_match(match)
 
     def _on_context_menu(self, pos) -> None:
         """右键菜单。"""
@@ -218,7 +221,7 @@ class MatchesPage(QWidget):
             menu.addAction(act)
             return act
 
-        add("查看比赛详情", FluentIcon.SEARCH, lambda: self.win.load_match(match))
+        add("查看比赛详情", FluentIcon.SEARCH, lambda: self.win.view_match(match))
         add("下载整场 Demo", FluentIcon.DOWNLOAD, lambda: self.win.download_matches([match]))
         menu.addSeparator()
         add("复制比赛链接", FluentIcon.LINK, lambda: self.win.copy_text(match.url))

@@ -83,13 +83,16 @@ class DownloadsPage(QWidget):
         ctrl.addWidget(open_dir_btn)
         layout.addLayout(ctrl)
 
-        # 下载列表
+        # 下载列表（所有列可自由拖动调整宽度）
         self.dl_table = TableWidget(self)
         self.dl_table.setColumnCount(5)
         self.dl_table.setHorizontalHeaderLabels(["文件", "保存位置", "大小", "进度", "状态"])
-        self.dl_table.horizontalHeader().setSectionResizeMode(
-            COL_FILE, QHeaderView.ResizeMode.Stretch
-        )
+        header = self.dl_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(False)
+        for col, width in ((COL_FILE, 260), (COL_DIR, 320), (COL_SIZE, 150),
+                           (COL_PROGRESS, 220), (COL_STATUS, 170)):
+            self.dl_table.setColumnWidth(col, width)
         self.dl_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
         )
@@ -122,7 +125,7 @@ class DownloadsPage(QWidget):
         bar = ProgressBar()
         bar.setRange(0, 1000)
         bar.setValue(0)
-        bar.setFixedHeight(20)
+        bar.setFixedHeight(8)  # fluent 细条进度条（默认 4px 太细，这里适当加粗）
         bar.setFormat("0%")
 
         status_item = QTableWidgetItem(task.status.label_zh)
@@ -156,7 +159,9 @@ class DownloadsPage(QWidget):
             self.dl_table.item(row, COL_SIZE).setText(_human(snap["downloaded"]))
 
         status_text = status.label_zh
-        if status == DownloadStatus.DONE:
+        if status == DownloadStatus.DOWNLOADING:
+            status_text += f" {pct / 10:.0f}%"
+        elif status == DownloadStatus.DONE:
             if snap["extracted"]:
                 status_text = "已完成·已解压"
             elif snap["extract_error"]:

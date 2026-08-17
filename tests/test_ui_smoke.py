@@ -298,6 +298,38 @@ class TestFluentWindow:
         act_dir = next(a for a in menu.actions() if a.text() == "打开下载目录")
         assert not act_dir.isEnabled()  # 未下载时不可用
 
+    def test_context_menu_view_navigates(self, qapp, tmp_path):
+        """右键菜单「查看比赛详情」也应自动跳转到对局详情页。"""
+        from PySide6.QtTest import QTest
+
+        win = MainWindow(_make_config(tmp_path))
+        win.show()
+        win.current_event = _make_event()
+        matches = _make_matches()
+        win.matches_page.set_matches(matches)
+        win.match_details[matches[0].id] = _make_match_detail()  # 命中缓存，避免网络
+        menu = win.matches_page._build_context_menu(matches[0])
+        act_view = next(a for a in menu.actions() if a.text() == "查看比赛详情")
+        act_view.trigger()
+        QTest.qWait(500)
+        assert win.stackedWidget.currentWidget() is win.detail_page
+        win.close()
+
+    def test_table_columns_interactive(self, qapp, tmp_path):
+        """各表格列应为 Interactive 模式，可自由拖动调整宽度。"""
+        from PySide6.QtWidgets import QHeaderView
+
+        win = MainWindow(_make_config(tmp_path))
+        for table in (
+            win.matches_page.match_table,
+            win.detail_page.map_table,
+            win.downloads_page.dl_table,
+        ):
+            header = table.horizontalHeader()
+            for col in range(table.columnCount()):
+                assert header.sectionResizeMode(col) == QHeaderView.ResizeMode.Interactive
+                assert not header.stretchLastSection()
+
     def test_build_download_context_menu(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
         win.current_event = _make_event()
