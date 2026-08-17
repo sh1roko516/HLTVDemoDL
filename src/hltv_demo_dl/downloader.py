@@ -91,6 +91,11 @@ class DownloadManager(QObject):
         with self._tasks_lock:
             return self._tasks.get(task_id)
 
+    def all_tasks(self) -> list[DownloadTask]:
+        """返回全部任务（排队中/下载中/已结束），供 UI 重建列表。"""
+        with self._tasks_lock:
+            return list(self._tasks.values())
+
     def cancel(self, task_id: str) -> None:
         """取消一个任务（排队中或下载中均可）。"""
         with self._tasks_lock:
