@@ -57,6 +57,36 @@ class TestPageRequest:
                 hc.close()
 
 
+class TestEventFlow:
+    def test_list_matches_uses_absolute_url(self, tmp_path, monkeypatch):
+        """回归：list_matches 必须使用绝对 URL（curl_cffi 无 base_url）。"""
+        from pathlib import Path
+
+        from hltv_demo_dl.models import Event
+
+        fixture = (
+            Path(__file__).parent
+            / "fixtures"
+            / "results_event_8301.html"
+        ).read_text(encoding="utf-8")
+
+        client = HLTVClient(_make_config(tmp_path, "httpx"))
+        requested: list[str] = []
+
+        def fake_request(url: str) -> str:
+            requested.append(url)
+            return fixture
+
+        monkeypatch.setattr(client, "_request_html", fake_request)
+        matches = client.list_matches(Event(id=8301, name="IEM Cologne Major 2026", url=""))
+        # 第一页必须是绝对 URL
+        assert requested[0] == "https://www.hltv.org/results?event=8301"
+        # fixture 里 3 场比赛，翻页去重后仍是 3 场
+        assert len(matches) == 3
+        assert all(m.event_id == 8301 for m in matches)
+        client.close()
+
+
 class TestDemoStream:
     def test_download_via_client(self, tmp_path, file_server):
         """直接用客户端下载流，验证 Range 续传与内容完整性。"""

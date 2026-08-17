@@ -98,6 +98,24 @@ class TestResultsPage:
         matches, _ = parse_results_page(html, "https://www.hltv.org/results?event=8301", None)
         assert len(matches) == 3  # 相同 ID 去重
 
+    def test_date_from_unix_attribute(self):
+        """现代 HLTV 结果行没有日期文本，日期在 data-zonedgrouping-entry-unix。"""
+        html = """
+        <div class="results">
+          <div class="result-con" data-zonedgrouping-entry-unix="1735689600000">
+            <a class="a-reset" href="/matches/123/team-a-vs-team-b">
+              <div class="result">
+                <div class="team">Team A</div>
+                <div class="team">Team B</div>
+                <div class="map map-text">bo3</div>
+              </div>
+            </a>
+          </div>
+        </div>
+        """
+        matches, _ = parse_results_page(html, "https://www.hltv.org/results?event=1", None)
+        assert matches[0].date_str == "2025-01-01"  # 1735689600000 ms = 2025-01-01 UTC
+
     def test_live_fixtures(self):
         """若存在真实结果页 fixture，则验证能解析出比赛。"""
         for name, html in _iter_live("results"):

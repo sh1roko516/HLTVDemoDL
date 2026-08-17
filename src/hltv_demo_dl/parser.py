@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
@@ -124,6 +125,9 @@ def _parse_row_date(row: Tag, fallback: str = "") -> str:
 
     结果页按天分组：分组容器里先是一个带日期的头部，之后是若干
     result-con。因此需要向上找到分组容器，再取其内部的头部。
+
+    现代 HLTV 没有头部元素，日期在 result-con 的
+    data-zonedgrouping-entry-unix 毫秒时间戳属性里，一并兜底解析。
     """
     group = _closest(row, lambda n: _has_class_containing(n, "results-sublist"))
     if group is not None:
@@ -133,6 +137,16 @@ def _parse_row_date(row: Tag, fallback: str = "") -> str:
             text = _text(date_el)
             if text:
                 return text
+    # 兜底：data-zonedgrouping-entry-unix 毫秒时间戳 -> YYYY-MM-DD
+    con = _closest(row, lambda n: bool(n.attrs.get("data-zonedgrouping-entry-unix")))
+    if con is not None:
+        try:
+            unix_ms = int(con.attrs["data-zonedgrouping-entry-unix"])
+            return datetime.fromtimestamp(unix_ms / 1000, tz=timezone.utc).strftime(
+                "%Y-%m-%d"
+            )
+        except (ValueError, OSError, OverflowError):
+            pass
     return fallback
 
 

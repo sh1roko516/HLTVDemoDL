@@ -279,6 +279,9 @@ class HLTVClient:
         遇到 403（Cloudflare 拦截）时，若开启了浏览器兜底且安装了
         Playwright，则改用真实浏览器抓取并回填 cookie。
         """
+        # 兜底：相对路径补全为绝对 URL（curl_cffi/httpx 均无 base_url）
+        if not url.startswith(("http://", "https://")):
+            url = f"{self.BASE_URL}/{url.lstrip('/')}"
         headers = self._browser_headers()
         last_exc: Exception | None = None
         for attempt in range(self.MAX_RETRIES):
@@ -368,10 +371,14 @@ class HLTVClient:
         return parse_event_page(html, event_url)
 
     def list_matches(self, event: Event) -> list[Match]:
-        """获取活动下的全部比赛（自动翻页）。"""
+        """获取活动下的全部比赛（自动翻页）。
+
+        注意：必须使用绝对 URL——curl_cffi/httpx 后端都没有 base_url，
+        相对路径（如 /results?event=8301）会导致请求失败。
+        """
         matches: list[Match] = []
         seen: set[int] = set()
-        url = f"/results?event={event.id}"
+        url = f"{self.BASE_URL}/results?event={event.id}"
         for _ in range(self.MAX_RESULTS_PAGES):
             html = self._request_html(url)
             page_matches, next_url = parse_results_page(html, url, event)
