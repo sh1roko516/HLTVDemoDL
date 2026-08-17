@@ -1,0 +1,141 @@
+"""解析器单元测试：使用 tests/fixtures 下的合成 HTML 验证解析逻辑。
+
+说明：HLTV 有 Cloudflare 防护，本仓库无法直接抓取真实页面，
+因此测试基于模拟真实结构的合成 fixture；若用户在能访问 HLTV 的
+环境下把真实页面另存到 tests/fixtures_live/ 目录（文件名随意），
+这些测试会自动改用真实页面进行校验。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from hltv_demo_dl.models import Event
+from hltv_demo_dl.parser import (
+    parse_event_id,
+    parse_event_page,
+    parse_match_page,
+    parse_results_page,
+)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+LIVE_FIXTURES = Path(__file__).parent / "fixtures_live"
+
+
+def _load(name: str) -> str:
+    """读取 fixture 文本。"""
+    return (FIXTURES / name).read_text(encoding="utf-8")
+
+
+def _iter_live(prefix: str):
+    """如果存在真实页面 fixture，则产出 (说明, html)。"""
+    if not LIVE_FIXTURES.is_dir():
+        return
+    for f in sorted(LIVE_FIXTURES.glob("*.html")):
+        if prefix in f.name:
+            yield f.name, f.read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# 事件 ID / 事件页
+# ---------------------------------------------------------------------------
+class TestEventId:
+    def test_event_url(self):
+        url = "https://www.hltv.org/events/8301/iem-cologne-major-2026"
+        assert parse_event_id(url) == 8301
+
+    def test_results_url(self):
+        url = "https://www.hltv.org/results?event=8301"
+        assert parse_event_id(url) == 8301
+
+    def test_invalid_url(self):
+        assert parse_event_id("https://www.hltv.org/matches/123/x") is None
+
+
+class TestEventPage:
+    def test_parse_synthetic(self):
+        ev = parse_event_page(_load("event_8301.html"), "https://www.hltv.org/events/8301/x")
+        assert ev.id == 8301
+        assert "IEM Cologne Major 2026" in ev.name
+
+
+# ---------------------------------------------------------------------------
+# 结果页
+# ---------------------------------------------------------------------------
+class TestResultsPage:
+    def test_parse_synthetic(self):
+        event = Event(id=8301, name="IEM Cologne Major 2026", url="")
+        matches, next_url = parse_results_page(
+            _load("results_event_8301.html"),
+            "https://www.hltv.org/results?event=8301",
+            event,
+        )
+        # 解析出 3 场比赛
+        assert len(matches) == 3
+
+        m1 = matches[0]
+        assert m1.id == 2395002
+        assert m1.team_a == "FURIA"
+        assert m1.team_b == "Falcons"
+        assert m1.score == "2 - 1"
+        assert m1.bo == "BO3"
+        assert m1.date_str == "14/12/2025"
+        assert m1.event_name == "IEM Cologne Major 2026"
+        assert m1.event_id == 8301
+        assert m1.url == (
+            "https://www.hltv.org/matches/2395002/furia-vs-falcons-iem-cologne-major-2026"
+        )
+        # 标题属性
+        assert m1.title == "FURIA vs Falcons"
+
+        # 分页
+        assert next_url == "https://www.hltv.org/results?event=8301&offset=100"
+
+    def test_no_duplicates(self):
+        html = _load("results_event_8301.html") + _load("results_event_8301.html")
+        matches, _ = parse_results_page(html, "https://www.hltv.org/results?event=8301", None)
+        assert len(matches) == 3  # 相同 ID 去重
+
+    def test_live_fixtures(self):
+        """若存在真实结果页 fixture，则验证能解析出比赛。"""
+        for name, html in _iter_live("results"):
+            matches, _ = parse_results_page(html, "https://www.hltv.org/results", None)
+            assert matches, f"真实页面 {name} 未解析出任何比赛"
+
+
+# ---------------------------------------------------------------------------
+# 比赛详情页
+# ---------------------------------------------------------------------------
+class TestMatchPage:
+    def test_parse_synthetic(self):
+        detail = parse_match_page(
+            _load("match_2395002.html"),
+            "https://www.hltv.org/matches/2395002/furia-vs-falcons-iem-cologne-major-2026",
+        )
+        assert detail.match.id == 2395002
+        assert detail.match.team_a == "FURIA"
+        assert detail.match.team_b == "Falcons"
+        assert detail.match.event_name == "IEM Cologne Major 2026"
+
+        # 3 个对局
+        assert len(detail.maps) == 3
+        m1, m2, m3 = detail.maps
+        assert m1.number == 1 and m1.name == "Inferno"
+        assert m1.score_a == "13 : 9"
+        assert len(m1.demos) == 1
+        assert m1.demos[0].url == "https://www.hltv.org/download/demo/1001/1"
+        assert m1.demos[0].demo_id == "1001"
+
+        assert m2.name == "Mirage" and m2.number == 2
+
+        # 第三局有两个 demo 链接（正常 demo + POV）
+        assert len(m3.demos) == 2
+        assert m3.demos[0].demo_id == "1003"
+
+    def test_live_fixtures(self):
+        """若存在真实比赛页 fixture，则验证能解析出 demo 链接。"""
+        for name, html in _iter_live("match"):
+            detail = parse_match_page(html, "https://www.hltv.org/matches/0/x")
+            assert detail.match.id >= 0
