@@ -233,6 +233,85 @@ class TestFluentWindow:
         win.copy_text("https://example.com/x")
         assert QApplication.clipboard().text() == "https://example.com/x"
 
+    def test_view_selected_match_navigates(self, qapp, tmp_path):
+        """点「查看选中比赛」应自动跳转到对局详情页。"""
+        from PySide6.QtTest import QTest
+
+        win = MainWindow(_make_config(tmp_path))
+        win.show()
+        win.current_event = _make_event()
+        matches = _make_matches()
+        win.matches_page.set_matches(matches)
+        win.match_details[matches[0].id] = _make_match_detail()  # 命中缓存，避免网络
+        win.matches_page.match_table.selectRow(0)
+        win.view_selected_match()
+        QTest.qWait(500)
+        assert win.stackedWidget.currentWidget() is win.detail_page
+        win.close()
+
+    def test_download_checked_navigates(self, qapp, tmp_path):
+        """点「下载已勾选比赛」应自动跳转到下载队列页。"""
+        from PySide6.QtTest import QTest
+
+        win = MainWindow(_make_config(tmp_path))
+        win.show()
+        win.current_event = _make_event()
+        matches = _make_matches()
+        win.matches_page.set_matches(matches)
+        win.match_details[matches[0].id] = _make_match_detail()  # 命中缓存，避免网络
+        win.matches_page.match_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        win.download_checked_matches()
+        QTest.qWait(500)
+        assert win.stackedWidget.currentWidget() is win.downloads_page
+        assert win.downloads_page.dl_table.rowCount() >= 1
+        win.close()
+
+    def test_parsing_progress_bar(self, qapp, tmp_path):
+        """解析活动/比赛时页面显示不确定进度条，完成后隐藏。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.show()
+        # 比赛下载页
+        win.matches_page.show_parsing(True)
+        assert not win.matches_page.progress_bar.isHidden()
+        assert not win.matches_page.parse_btn.isEnabled()
+        win.matches_page.show_parsing(False)
+        assert win.matches_page.progress_bar.isHidden()
+        assert win.matches_page.parse_btn.isEnabled()
+        # 对局详情页
+        win.detail_page.show_parsing(True)
+        assert not win.detail_page.progress_bar.isHidden()
+        win.detail_page.show_parsing(False)
+        assert win.detail_page.progress_bar.isHidden()
+        win.close()
+
+    def test_build_context_menu(self, qapp, tmp_path):
+        """回归：右键菜单用 RoundMenu 构建，动作齐全。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        matches = _make_matches()
+        win.matches_page.set_matches(matches)
+        menu = win.matches_page._build_context_menu(matches[0])
+        texts = [a.text() for a in menu.actions() if a.text()]
+        for expected in ("查看比赛详情", "下载整场 Demo", "复制比赛链接",
+                         "勾选该比赛", "打开下载目录"):
+            assert expected in texts, f"缺少菜单项：{expected}"
+        act_dir = next(a for a in menu.actions() if a.text() == "打开下载目录")
+        assert not act_dir.isEnabled()  # 未下载时不可用
+
+    def test_build_download_context_menu(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        detail = _make_match_detail()
+        tasks = win.build_tasks(detail, detail.maps)
+        win.add_tasks(tasks)
+        menu = win.downloads_page._build_context_menu(tasks[0])
+        texts = [a.text() for a in menu.actions() if a.text()]
+        for expected in ("取消任务", "打开所在目录", "打开文件",
+                         "复制文件路径", "复制下载链接"):
+            assert expected in texts
+        act_cancel = next(a for a in menu.actions() if a.text() == "取消任务")
+        assert act_cancel.isEnabled()  # 排队中可取消
+
     def test_toggle_check(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
         win.current_event = _make_event()

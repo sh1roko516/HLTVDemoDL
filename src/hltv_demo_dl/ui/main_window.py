@@ -146,7 +146,7 @@ class MainWindow(FluentWindow):
                 self.show_warning("无法从链接中识别活动 ID。")
                 return
 
-        self.matches_page.parse_btn.setEnabled(False)
+        self.matches_page.show_parsing(True)
         runner = TaskRunner(self._fetch_event_matches, url)
         runner.signals.done.connect(self._on_event_loaded)
         runner.signals.error.connect(self.on_task_error)
@@ -167,7 +167,7 @@ class MainWindow(FluentWindow):
 
     def _on_event_loaded(self, result) -> None:
         """活动解析完成：填充比赛表格。"""
-        self.matches_page.parse_btn.setEnabled(True)
+        self.matches_page.show_parsing(False)
         event, matches = result
         self.current_event = event
         self.match_details.clear()
@@ -182,11 +182,12 @@ class MainWindow(FluentWindow):
     # 比赛详情
     # ------------------------------------------------------------------
     def view_selected_match(self, *_args) -> None:
-        """查看列表中选中（高亮行）的比赛详情。"""
+        """查看列表中选中（高亮行）的比赛详情，并跳转到「对局详情」页。"""
         matches = self.matches_page.selected_matches()
         if not matches:
             self.show_warning("请先在比赛列表中单击选中（高亮）要查看的比赛。")
             return
+        self.stackedWidget.setCurrentWidget(self.detail_page)
         self.load_match(matches[0])
 
     def load_match(self, match: Match, *_args) -> None:
@@ -200,6 +201,7 @@ class MainWindow(FluentWindow):
 
     def load_match_url(self, url: str, *_args) -> None:
         """按 URL 加载比赛（直接粘贴比赛链接的场景）。"""
+        self.detail_page.show_parsing(True)
         self.show_info("正在解析比赛链接…", 2000)
         runner = TaskRunner(self.client.get_match_detail, url)
         runner.signals.done.connect(self._on_match_loaded)
@@ -207,6 +209,7 @@ class MainWindow(FluentWindow):
         self.thread_pool.start(runner)
 
     def _fetch_match_async(self, match: Match) -> None:
+        self.detail_page.show_parsing(True)
         self.show_info(f"正在解析比赛《{match.title}》…", 2000)
         runner = TaskRunner(self.client.get_match_detail, match.url)
         runner.signals.done.connect(self._on_match_loaded)
@@ -219,6 +222,7 @@ class MainWindow(FluentWindow):
     def _show_detail(self, detail: MatchDetail) -> None:
         """展示比赛详情并跳到「对局详情」页。"""
         self.match_details[detail.match.id] = detail
+        self.detail_page.show_parsing(False)
         self.detail_page.show_detail(detail)
         self.stackedWidget.setCurrentWidget(self.detail_page)
         self.show_success(
@@ -286,24 +290,26 @@ class MainWindow(FluentWindow):
             self.manager.start()
 
     def download_match_demo(self, *_args) -> None:
-        """下载「对局详情」页当前比赛的整场 demo。"""
+        """下载「对局详情」页当前比赛的整场 demo，并跳到「下载队列」。"""
         detail = self.detail_page.current_detail
         if detail is None:
             self.show_warning("请先解析一场比赛。")
             return
         tasks = self.build_tasks(detail, detail.maps)
         self.add_tasks(tasks)
+        self.stackedWidget.setCurrentWidget(self.downloads_page)
 
     def download_checked_matches(self, *_args) -> None:
-        """下载勾选（☑）的比赛。"""
+        """下载勾选（☑）的比赛，并跳到「下载队列」。"""
         matches = self.matches_page.checked_matches()
         if not matches:
             self.show_warning("请先在比赛列表中勾选（☑）要下载的比赛。")
             return
+        self.stackedWidget.setCurrentWidget(self.downloads_page)
         self.download_matches(matches)
 
     def download_all_matches(self, *_args) -> None:
-        """下载整个活动的全部比赛。"""
+        """下载整个活动的全部比赛，并跳到「下载队列」。"""
         if self.current_event is None or self.matches_page.match_table.rowCount() == 0:
             self.show_warning("请先解析一个活动。")
             return
@@ -314,6 +320,7 @@ class MainWindow(FluentWindow):
             )
             if isinstance(m, Match):
                 matches.append(m)
+        self.stackedWidget.setCurrentWidget(self.downloads_page)
         self.download_matches(matches)
 
     def download_matches(self, matches: list[Match]) -> None:
@@ -355,8 +362,9 @@ class MainWindow(FluentWindow):
             self.show_info("批量解析结束（部分比赛解析失败，请查看提示）。")
 
     def on_task_error(self, err: str) -> None:
-        """后台任务失败：恢复按钮并提示。"""
-        self.matches_page.parse_btn.setEnabled(True)
+        """后台任务失败：隐藏解析进度条并提示。"""
+        self.matches_page.show_parsing(False)
+        self.detail_page.show_parsing(False)
         first_line = err.strip().splitlines()[0] if err.strip() else "未知错误"
         self.show_error(first_line)
 

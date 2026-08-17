@@ -19,6 +19,7 @@ from qfluentwidgets import (
     PrimaryPushButton,
     ProgressBar,
     PushButton,
+    RoundMenu,
     SpinBox,
     SubtitleLabel,
     TableWidget,
@@ -223,31 +224,42 @@ class DownloadsPage(QWidget):
         task = self.dl_table.item(row, COL_FILE).data(DATA_ROLE)
         if not isinstance(task, DownloadTask):
             return
+        menu = self._build_context_menu(task)
+        menu.exec(self.dl_table.viewport().mapToGlobal(pos))
+
+    def _build_context_menu(self, task: DownloadTask) -> RoundMenu:
+        """构建下载队列右键菜单（与弹出分离，便于测试）。"""
         from PySide6.QtCore import QUrl
         from PySide6.QtGui import QDesktopServices
-        from qfluentwidgets import Menu
+        from qfluentwidgets import Action
 
-        menu = Menu(self)
-        act_cancel = menu.addAction(
-            FluentIcon.CANCEL,
+        menu = RoundMenu("", self)  # RoundMenu(title, parent)
+
+        def add(text: str, icon, slot, enabled: bool = True):
+            act = Action(icon, text, self)
+            act.triggered.connect(slot)
+            act.setEnabled(enabled)
+            menu.addAction(act)
+            return act
+
+        add(
             "取消任务",
+            FluentIcon.CANCEL,
             lambda: self.win.manager.cancel(task.task_id),
+            enabled=task.status
+            in (DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED),
         )
-        act_cancel.setEnabled(
-            task.status
-            in (DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)
-        )
-        menu.addAction(
-            FluentIcon.FOLDER,
+        add(
             "打开所在目录",
+            FluentIcon.FOLDER,
             lambda: (
                 task.dest_dir.mkdir(parents=True, exist_ok=True),
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(task.dest_dir))),
             ),
         )
-        menu.addAction(
-            FluentIcon.VIEW,
+        add(
             "打开文件",
+            FluentIcon.VIEW,
             lambda: (
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(task.dest_path)))
                 if task.dest_path.exists()
@@ -255,17 +267,17 @@ class DownloadsPage(QWidget):
             ),
         )
         menu.addSeparator()
-        menu.addAction(
-            FluentIcon.COPY,
+        add(
             "复制文件路径",
+            FluentIcon.COPY,
             lambda: self.win.copy_text(str(task.dest_path)),
         )
-        menu.addAction(
-            FluentIcon.LINK,
+        add(
             "复制下载链接",
+            FluentIcon.LINK,
             lambda: self.win.copy_text(task.demo.url),
         )
-        menu.exec(self.dl_table.viewport().mapToGlobal(pos))
+        return menu
 
 
 def _human(num: int | None) -> str:

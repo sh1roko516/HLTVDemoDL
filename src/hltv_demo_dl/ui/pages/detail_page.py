@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 from qfluentwidgets import (
     FluentIcon,
+    IndeterminateProgressBar,
     LineEdit,
     PrimaryPushButton,
     SubtitleLabel,
@@ -63,6 +64,11 @@ class DetailPage(QWidget):
         url_row.addWidget(self.parse_btn)
         layout.addLayout(url_row)
 
+        # 不确定进度条：解析比赛时显示
+        self.progress_bar = IndeterminateProgressBar(self)
+        self.progress_bar.setVisible(False)
+        layout.addWidget(self.progress_bar)
+
         # 比赛标题
         self.title_label = SubtitleLabel("（尚未加载比赛）")
         layout.addWidget(self.title_label)
@@ -95,6 +101,11 @@ class DetailPage(QWidget):
     # ------------------------------------------------------------------
     # 数据展示
     # ------------------------------------------------------------------
+    def show_parsing(self, visible: bool) -> None:
+        """显示/隐藏解析中的不确定进度条，并联动解析按钮。"""
+        self.progress_bar.setVisible(visible)
+        self.parse_btn.setEnabled(not visible)
+
     def show_detail(self, detail: MatchDetail) -> None:
         """展示比赛详情。"""
         self._current = detail

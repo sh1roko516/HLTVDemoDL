@@ -20,8 +20,10 @@ from qfluentwidgets import (
     BodyLabel,
     EditableComboBox,
     FluentIcon,
+    IndeterminateProgressBar,
     PrimaryPushButton,
     PushButton,
+    RoundMenu,
     SubtitleLabel,
     TableWidget,
 )
@@ -77,6 +79,11 @@ class MatchesPage(QWidget):
         url_row.addWidget(self.parse_btn)
         layout.addLayout(url_row)
 
+        # 不确定进度条：解析活动时显示
+        self.progress_bar = IndeterminateProgressBar(self)
+        self.progress_bar.setVisible(False)
+        layout.addWidget(self.progress_bar)
+
         # 比赛列表
         self.match_table = TableWidget(self)
         self.match_table.setColumnCount(6)
@@ -117,6 +124,11 @@ class MatchesPage(QWidget):
     # ------------------------------------------------------------------
     # 数据展示
     # ------------------------------------------------------------------
+    def show_parsing(self, visible: bool) -> None:
+        """显示/隐藏解析中的不确定进度条，并联动解析按钮。"""
+        self.progress_bar.setVisible(visible)
+        self.parse_btn.setEnabled(not visible)
+
     def set_matches(self, matches: list[Match]) -> None:
         """填充比赛列表并刷新本地状态。"""
         self.match_table.setRowCount(0)
@@ -190,42 +202,55 @@ class MatchesPage(QWidget):
         match = self.match_table.item(row, COL_NAME).data(DATA_ROLE)
         if not isinstance(match, Match):
             return
-        from qfluentwidgets import FluentIcon, Menu
-
-        menu = Menu(self)
-        menu.addAction(
-            FluentIcon.SEARCH,
-            "查看比赛详情",
-            lambda: self.win.load_match(match),
-        )
-        menu.addAction(
-            FluentIcon.DOWNLOAD,
-            "下载整场 Demo",
-            lambda: self.win.download_matches([match]),
-        )
-        menu.addSeparator()
-        menu.addAction(
-            FluentIcon.LINK,
-            "复制比赛链接",
-            lambda: self.win.copy_text(match.url),
-        )
-        checked = (
-            self.match_table.item(row, COL_CHECK).checkState()
-            == Qt.CheckState.Checked
-        )
-        menu.addAction(
-            FluentIcon.CANCEL if checked else FluentIcon.ACCEPT,
-            "取消勾选" if checked else "勾选该比赛",
-            lambda: self._toggle_check(row),
-        )
-        menu.addSeparator()
-        act_dir = menu.addAction(
-            FluentIcon.FOLDER,
-            "打开下载目录",
-            lambda: self.win.open_match_dir(match),
-        )
-        act_dir.setEnabled(self.win.find_existing_match_dir(match) is not None)
+        menu = self._build_context_menu(match)
         menu.exec(self.match_table.viewport().mapToGlobal(pos))
+
+    def _build_context_menu(self, match: Match) -> RoundMenu:
+        """构建比赛右键菜单（与弹出分离，便于测试）。"""
+        from qfluentwidgets import Action
+
+        menu = RoundMenu("", self)  # RoundMenu(title, parent)
+
+        def add(text: str, icon, slot, enabled: bool = True):
+            act = Action(icon, text, self)
+            act.triggered.connect(slot)
+            act.setEnabled(enabled)
+            menu.addAction(act)
+            return act
+
+        add("查看比赛详情", FluentIcon.SEARCH, lambda: self.win.load_match(match))
+        add("下载整场 Demo", FluentIcon.DOWNLOAD, lambda: self.win.download_matches([match]))
+        menu.addSeparator()
+        add("复制比赛链接", FluentIcon.LINK, lambda: self.win.copy_text(match.url))
+        checked = self._is_checked(match)
+        add(
+            "取消勾选" if checked else "勾选该比赛",
+            FluentIcon.CANCEL if checked else FluentIcon.ACCEPT,
+            lambda: self._toggle_check_by_match(match),
+        )
+        menu.addSeparator()
+        add(
+            "打开下载目录",
+            FluentIcon.FOLDER,
+            lambda: self.win.open_match_dir(match),
+            enabled=self.win.find_existing_match_dir(match) is not None,
+        )
+        return menu
+
+    def _is_checked(self, match: Match) -> bool:
+        for row in range(self.match_table.rowCount()):
+            if self.match_table.item(row, COL_NAME).data(DATA_ROLE) is match:
+                return (
+                    self.match_table.item(row, COL_CHECK).checkState()
+                    == Qt.CheckState.Checked
+                )
+        return False
+
+    def _toggle_check_by_match(self, match: Match) -> None:
+        for row in range(self.match_table.rowCount()):
+            if self.match_table.item(row, COL_NAME).data(DATA_ROLE) is match:
+                self._toggle_check(row)
+                break
 
     def _toggle_check(self, row: int) -> None:
         item = self.match_table.item(row, COL_CHECK)
