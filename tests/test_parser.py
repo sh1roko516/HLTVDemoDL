@@ -127,6 +127,10 @@ class TestMatchPage:
         assert len(m1.demos) == 1
         assert m1.demos[0].url == "https://www.hltv.org/download/demo/1001/1"
         assert m1.demos[0].demo_id == "1001"
+        # referer 应指向比赛页
+        assert m1.demos[0].referer == (
+            "https://www.hltv.org/matches/2395002/furia-vs-falcons-iem-cologne-major-2026"
+        )
 
         assert m2.name == "Mirage" and m2.number == 2
 

@@ -40,14 +40,16 @@ class DownloadStatus(str, Enum):
 class DemoLink:
     """一个可下载的 demo 文件。
 
-    url    —— 绝对下载地址（如 https://www.hltv.org/download/demo/12345）
-    label  —— 展示名（如 "Demo"、"POV: NiKo"）
+    url     —— 绝对下载地址（如 https://www.hltv.org/download/demo/12345）
+    label   —— 展示名（如 "Demo"、"POV: NiKo"）
     demo_id —— 从链接里提取的 demo 编号，用于展示
+    referer —— 来源页面地址（部分下载接口会校验 Referer）
     """
 
     url: str
     label: str = "Demo"
     demo_id: str = ""
+    referer: str = ""
 
 
 @dataclass(slots=True)

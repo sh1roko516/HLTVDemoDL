@@ -248,7 +248,14 @@ def _parse_demo_links(container: Tag, page_url: str) -> list[DemoLink]:
         seen.add(url)
         m = _DEMO_ID_RE.search(href)
         label = _text(a) or ("POV demo" if "/pov" in href.lower() else "Demo")
-        out.append(DemoLink(url=url, label=label, demo_id=m.group(1) if m else ""))
+        out.append(
+            DemoLink(
+                url=url,
+                label=label,
+                demo_id=m.group(1) if m else "",
+                referer=page_url,  # 下载时带上来源页做 Referer
+            )
+        )
     return out
 
 
@@ -362,7 +369,12 @@ def _fallback_maps(soup: BeautifulSoup, page_url: str) -> list[MapGame]:
             seen.add(url)
             m = _DEMO_ID_RE.search(url)
             demos.append(
-                DemoLink(url=url, label=_text(a) or "Demo", demo_id=m.group(1) if m else "")
+                DemoLink(
+                    url=url,
+                    label=_text(a) or "Demo",
+                    demo_id=m.group(1) if m else "",
+                    referer=page_url,
+                )
             )
         maps.append(MapGame(number=i, name=name, score_a=score, score_b="", demos=demos))
     return maps

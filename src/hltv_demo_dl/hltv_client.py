@@ -158,6 +158,9 @@ class HLTVClient:
         if range_start:
             headers["Range"] = f"bytes={range_start}-"
             resumed = True
+        if demo.referer:
+            # 部分下载接口会校验 Referer
+            headers["Referer"] = demo.referer
 
         try:
             req = self._client.build_request("GET", demo.url, headers=headers)
