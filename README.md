@@ -14,12 +14,16 @@
 | 比赛解析 | 从比赛列表勾选查看，或直接粘贴比赛链接，列出比赛中各对局与 demo 链接 |
 | 按需下载 | 勾选一个或多个对局下载；支持双击对局行直接下载 |
 | 批量下载 | 一键下载整场比赛；或在活动中勾选多场比赛/全部比赛批量下载 |
-| 目录结构 | 自动按 `保存目录 / 活动 / 比赛 / 对局.dem.gz` 组织，人类可读；同名文件自动加序号不覆盖 |
+| 目录结构 | 自动按 `保存目录 / 活动 / 比赛 / 对局文件` 组织，人类可读；同名文件自动加序号不覆盖 |
+| Cloudflare 绕过 | 默认用 curl_cffi 模拟 Chrome 浏览器指纹（TLS/HTTP2）绕过检测；比赛页被挑战时自动用真实浏览器（Playwright）兜底 |
 | 代理支持 | 设置对话框可配置 http/https/socks4/socks5 代理 |
 | 并发下载 | 可动态调整同时下载的对局数（1~16） |
 | 开始/暂停 | 全局暂停/继续；暂停期间下载中的任务显示“已暂停”，恢复后自动断点续传 |
 | 取消 | 可取消排队中或下载中的单个任务，自动清理临时文件 |
 | 不卡 UI | 所有网络解析与下载都在后台线程执行，通过 Qt 信号更新界面 |
+
+> 说明：HLTV 现在为每场比赛提供一个“整场 demo”文件（含全部已打地图，
+> 通常为 .rar 压缩包，约数百 MB）。程序会自动按服务器真实格式修正文件扩展名。
 
 ## 目录结构
 
@@ -32,7 +36,8 @@ hltv-demo-dl/
 │   ├── config.py             # 应用配置（保存目录/代理/并发等，JSON 持久化）
 │   ├── models.py             # 数据模型（Event/Match/MapGame/DemoLink/DownloadTask）
 │   ├── parser.py             # HTML 解析器（纯函数，便于测试）
-│   ├── hltv_client.py        # 网络层（httpx，代理/重试/流式下载）
+│   ├── hltv_client.py        # 网络层（curl_cffi/httpx 双后端、代理/重试/流式下载）
+│   ├── browser.py            # 浏览器兜底（Playwright 可选依赖，绕过 Cloudflare 挑战）
 │   ├── downloader.py         # 下载管理器（线程池、暂停/继续、断点续传）
 │   └── ui/
 │       ├── main_window.py    # 主窗口
@@ -50,6 +55,10 @@ hltv-demo-dl/
 # 安装依赖（自动创建 .venv）
 uv sync
 
+# 推荐：额外安装“浏览器兜底”组件（绕过 Cloudflare 对比赛页的挑战，需下载 Chromium）
+uv sync --extra browser
+uv run playwright install chromium
+
 # 启动图形界面
 uv run hltv-demo-dl
 # 或
@@ -62,9 +71,9 @@ uv run python -m hltv_demo_dl
 2. **选择比赛**：勾选比赛行（或双击查看详情）；「下载选中比赛」/「下载活动全部比赛」可批量把整场比赛加入下载队列。
 3. **选择对局**：在“比赛对局”区域勾选要下载的对局，点击「下载选中对局」；「下载全部对局」一键下载整场比赛。
 4. **下载管理**：在“下载队列”区域设置并发数，用「开始/继续」「暂停」「取消选中」「清空已完成」控制下载。
-5. **设置**：菜单「设置 → 选项」可修改保存目录、代理、并发数、超时与 User-Agent。
+5. **设置**：菜单「设置 → 选项」可修改保存目录、代理、网络引擎、并发数、超时与 User-Agent。
 
-下载文件保存为 `保存目录/活动名/比赛名/序号-地图名.dem.gz`。
+下载文件保存为 `保存目录/活动名/比赛名/文件`（整场 demo 以比赛名命名，如 `FURIA vs Falcons.rar`）。
 
 ## 测试
 
@@ -72,19 +81,23 @@ uv run python -m hltv_demo_dl
 uv run pytest tests -v
 ```
 
-- `test_parser.py`：解析器单元测试（合成 HTML fixture，模拟 HLTV 页面结构）。
-- `test_downloader.py`：下载管理器集成测试（本地 HTTP 服务器，覆盖并发、暂停/继续、取消、Range 断点续传）。
-- `test_ui_smoke.py`：界面离屏冒烟测试（窗口构建、列表填充、下载任务目录结构）。
+- `test_parser.py`：解析器单元测试（合成 HTML fixture，模拟新旧两种 HLTV 页面结构）。
+- `test_client.py`：网络客户端测试（后端选择、页面请求、Range 流式下载）。
+- `test_downloader.py`：下载管理器集成测试（本地 HTTP 服务器，覆盖并发、暂停/继续、取消、Range 断点续传、扩展名修正）。
+- `test_ui_smoke.py`：界面离屏冒烟测试（窗口构建、列表填充、下载任务目录结构、整场 demo 去重）。
 
-> 提示：由于 HLTV 有 Cloudflare 防护，本仓库无法直接抓取真实页面做测试。
-> 你可以在能访问 HLTV 的环境下运行 `python scripts/save_fixtures.py`，
-> 把真实页面保存到 `tests/fixtures_live/`，测试会自动用真实页面额外校验解析器。
+> 提示：你可以在能访问 HLTV 的环境下运行 `python scripts/save_fixtures.py`，
+> 把真实页面保存到 `tests/fixtures_live/`，测试会自动用真实页面额外校验解析器；
+> `python scripts/e2e_check.py` 可做一次“解析比赛页 + 下载 demo”的端到端自检。
 
 ## 常见问题
 
-- **解析返回 403**：HLTV 使用 Cloudflare 防护，可能拦截数据中心 IP。
-  可在「设置」中更换浏览器 User-Agent、配置代理（如 Clash 的 `http://127.0.0.1:7890`），或稍后重试。
-- **下载失败/中断**：程序会自动重试并断点续传（服务器支持 Range 时）；多次失败的任务会标记为“失败”，可取消后重新加入队列。
+- **解析比赛页返回 403（Cloudflare 挑战）**：程序默认用 curl_cffi 模拟 Chrome
+  浏览器指纹（TLS/HTTP2）绕过检测；若比赛页仍被挑战，会自动调用 Playwright
+  真实浏览器兜底（需先执行 `uv sync --extra browser` 并安装 Chromium）。
+  也可以换用代理或最新浏览器 User-Agent 后再试。
+- **下载失败/中断**：程序会自动重试并断点续传（demo 下载总是携带 Range 请求头）；
+  多次失败的任务会标记为“失败”，可取消后重新加入队列。
 - **代理格式**：支持 `http://`、`https://`、`socks4://`、`socks5://`，例如 `socks5://127.0.0.1:1080`。
 
 ## 免责声明
