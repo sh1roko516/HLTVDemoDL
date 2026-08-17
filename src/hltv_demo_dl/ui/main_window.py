@@ -354,6 +354,15 @@ class MainWindow(QMainWindow):
         if isinstance(match, Match):
             self.load_match(match)
 
+    def on_map_double_clicked(self, item) -> None:
+        """双击对局行 -> 直接下载该对局。"""
+        row = item.row()
+        mp = self.map_table.item(row, 1).data(DATA_ROLE)
+        detail = self.current_match
+        if isinstance(mp, MapGame) and detail is not None:
+            tasks = self._build_tasks(detail, [mp])
+            self._add_tasks(tasks)
+
     def on_view_selected_matches(self) -> None:
         """查看勾选的比赛（第一个显示详情，其余预取缓存）。"""
         matches = self.checked_matches()

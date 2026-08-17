@@ -73,6 +73,7 @@ class DownloadManager(QObject):
 
         self._pause_event = threading.Event()   # set = 已暂停
         self._stop_event = threading.Event()    # set = 停止（退出时用）
+        self._started = False                   # 是否已调用过 start()
 
     # ------------------------------------------------------------------
     # 队列管理
@@ -140,6 +141,7 @@ class DownloadManager(QObject):
         """开始/继续下载：解除暂停并确保有足够的工作线程。"""
         self._stop_event.clear()
         self._pause_event.clear()
+        self._started = True
         self._ensure_workers(self._concurrency)
 
     def pause(self) -> None:
@@ -164,7 +166,8 @@ class DownloadManager(QObject):
         old = self._concurrency
         self._concurrency = n
         if n > old:
-            self._ensure_workers(n)
+            if self._started:  # 尚未启动时无需补线程，start() 会按新值创建
+                self._ensure_workers(n)
         elif n < old:
             with self._workers_lock:
                 alive = [w for w in self._workers if w.is_alive()]

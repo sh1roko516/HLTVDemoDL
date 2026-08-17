@@ -1,0 +1,197 @@
+"""UI 冒烟测试：离屏构造主窗口并验证核心交互逻辑。
+
+覆盖：
+- 主窗口构建与表格结构；
+- 比赛列表填充与勾选读取；
+- 比赛详情展示；
+- 下载任务构建（活动/比赛/对局目录结构）；
+- 下载队列行插入；
+- 设置对话框构建。
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import Qt
+
+from hltv_demo_dl.config import AppConfig
+from hltv_demo_dl.models import DemoLink, Event, MapGame, Match, MatchDetail
+from hltv_demo_dl.ui.main_window import MainWindow
+from hltv_demo_dl.ui.settings_dialog import SettingsDialog
+
+
+def _make_config(tmp_path: Path) -> AppConfig:
+    cfg = AppConfig(path=tmp_path / "config.json")
+    cfg.save_dir = tmp_path / "downloads"
+    cfg.proxy = ""
+    cfg.concurrent = 3
+    return cfg
+
+
+def _make_event() -> Event:
+    return Event(id=8301, name="IEM Cologne Major 2026", url="")
+
+
+def _make_matches() -> list[Match]:
+    return [
+        Match(
+            id=2395002,
+            url="https://www.hltv.org/matches/2395002/furia-vs-falcons",
+            team_a="FURIA",
+            team_b="Falcons",
+            date_str="14/12/2025",
+            bo="BO3",
+            score="2 - 1",
+            event_id=8301,
+            event_name="IEM Cologne Major 2026",
+        ),
+        Match(
+            id=2395100,
+            url="https://www.hltv.org/matches/2395100/vitality-vs-navi",
+            team_a="Vitality",
+            team_b="Natus Vincere",
+            date_str="14/12/2025",
+            bo="BO3",
+            score="0 - 2",
+            event_id=8301,
+            event_name="IEM Cologne Major 2026",
+        ),
+    ]
+
+
+def _make_match_detail() -> MatchDetail:
+    match = Match(
+        id=2395002,
+        url="https://www.hltv.org/matches/2395002/furia-vs-falcons",
+        team_a="FURIA",
+        team_b="Falcons",
+        event_name="IEM Cologne Major 2026",
+    )
+    maps = [
+        MapGame(
+            number=1,
+            name="Inferno",
+            score_a="13",
+            score_b="9",
+            demos=[DemoLink(url="https://www.hltv.org/download/demo/1001/1", label="Demo")],
+        ),
+        MapGame(
+            number=2,
+            name="Mirage",
+            score_a="11",
+            score_b="13",
+            demos=[DemoLink(url="https://www.hltv.org/download/demo/1002/1", label="Demo")],
+        ),
+    ]
+    return MatchDetail(match=match, maps=maps)
+
+
+class _FakeMessageBox:
+    """离屏测试用的假消息框：不弹窗、不阻塞。"""
+
+    @staticmethod
+    def information(*args, **kwargs):
+        return None
+
+    @staticmethod
+    def warning(*args, **kwargs):
+        return None
+
+    @staticmethod
+    def about(*args, **kwargs):
+        return None
+
+
+class TestMainWindow:
+    @pytest.fixture(autouse=True)
+    def _no_message_boxes(self, monkeypatch):
+        """本测试类内禁用真实消息框（避免离屏下弹窗阻塞）。"""
+        monkeypatch.setattr(
+            "hltv_demo_dl.ui.main_window.QMessageBox", _FakeMessageBox
+        )
+
+    def test_construct(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        assert win.windowTitle() == "HLTV Demo 下载器"
+        # 三个区域的标题
+        assert win.match_table.columnCount() == 5
+        assert win.map_table.columnCount() == 4
+        assert win.dl_table.columnCount() == 5
+
+    def test_fill_matches_and_checked(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        win._fill_match_table(_make_matches())
+        assert win.match_table.rowCount() == 2
+        # 默认全部未勾选
+        assert win.checked_matches() == []
+        # 勾选第一行
+        win.match_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        checked = win.checked_matches()
+        assert len(checked) == 1 and checked[0].id == 2395002
+
+    def test_show_match_detail(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        detail = _make_match_detail()
+        win._show_match_detail(detail)
+        assert win.map_table.rowCount() == 2
+        assert win.map_table.item(0, 1).text() == "Inferno"
+        assert win.map_table.item(1, 1).text() == "Mirage"
+
+    def test_build_tasks_directory_structure(self, qapp, tmp_path):
+        """目录结构应为 保存目录/活动/比赛/对局文件。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        detail = _make_match_detail()
+        tasks = win._build_tasks(detail, detail.maps)
+        assert len(tasks) == 2
+        for task in tasks:
+            rel = task.dest_path.relative_to(tmp_path / "downloads")
+            parts = rel.parts
+            # 活动 / 比赛 / 文件
+            assert parts[0] == "IEM Cologne Major 2026"
+            assert parts[1] == "FURIA vs Falcons"
+            assert parts[2].endswith(".dem.gz")
+        # 文件名：序号-地图名
+        assert tasks[0].filename == "01-Inferno.dem.gz"
+        assert tasks[1].filename == "02-Mirage.dem.gz"
+
+    def test_add_tasks_updates_download_table(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        detail = _make_match_detail()
+        tasks = win._build_tasks(detail, detail.maps)
+        win._add_tasks(tasks)
+        assert win.dl_table.rowCount() == 2
+        assert win.dl_table.item(0, 0).text() == "01-Inferno.dem.gz"
+
+    def test_download_all_maps_requires_match(self, qapp, tmp_path):
+        """未解析比赛时点击「下载全部对局」应给出提示且不崩溃。"""
+        win = MainWindow(_make_config(tmp_path))
+        assert win.current_match is None
+        win.on_download_all_maps()  # 应弹提示框（离屏下仍可创建）
+
+    def test_open_settings_dialog(self, qapp, tmp_path):
+        cfg = _make_config(tmp_path)
+        dialog = SettingsDialog(cfg)
+        assert dialog.concurrent_spin.value() == 3
+
+
+class TestUtils:
+    def test_sanitize_filename(self):
+        from hltv_demo_dl.utils import sanitize_filename
+
+        assert sanitize_filename('a<b>:c"d/e\\f|g?h*i') == "a_b__c_d_e_f_g_h_i"
+        assert sanitize_filename("  你好 世界  ") == "你好 世界"
+        assert sanitize_filename("") == "unnamed"
+        assert sanitize_filename("demo.dem.gz") == "demo.dem.gz"
+
+    def test_unique_path(self, tmp_path):
+        from hltv_demo_dl.utils import unique_path
+
+        target = tmp_path / "demo.dem.gz"
+        target.write_bytes(b"x")
+        second = unique_path(target)
+        assert second.name == "demo (2).dem.gz"

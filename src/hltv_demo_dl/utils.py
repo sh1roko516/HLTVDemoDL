@@ -60,12 +60,20 @@ def format_speed(bytes_per_sec: float | None) -> str:
 
 
 def unique_path(path: Path) -> Path:
-    """若目标文件已存在，自动追加 (2)/(3)… 后缀，避免覆盖已有文件。"""
+    """若目标文件已存在，自动追加 (2)/(3)… 后缀，避免覆盖已有文件。
+
+    支持多段扩展名：如 demo.dem.gz 已存在，则生成 demo (2).dem.gz。
+    """
     if not path.exists():
         return path
-    stem, suffix = path.stem, path.suffix
+    name = path.name
+    if "." in name:
+        stem, _, ext = name.partition(".")
+        ext = "." + ext
+    else:
+        stem, ext = name, ""
     for i in range(2, 1000):
-        candidate = path.with_name(f"{stem} ({i}){suffix}")
+        candidate = path.with_name(f"{stem} ({i}){ext}")
         if not candidate.exists():
             return candidate
     return path
