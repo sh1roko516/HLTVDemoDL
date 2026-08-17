@@ -117,7 +117,7 @@ class TestMainWindow:
         assert win.windowTitle() == "HLTV Demo 下载器"
         # 三个区域的标题
         assert win.match_table.columnCount() == 5
-        assert win.map_table.columnCount() == 4
+        assert win.map_table.columnCount() == 3  # 地图/比分/Demo（无勾选列）
         assert win.dl_table.columnCount() == 5
 
     def test_fill_matches_and_checked(self, qapp, tmp_path):
@@ -137,8 +137,10 @@ class TestMainWindow:
         detail = _make_match_detail()
         win._show_match_detail(detail)
         assert win.map_table.rowCount() == 2
-        assert win.map_table.item(0, 1).text() == "Inferno"
-        assert win.map_table.item(1, 1).text() == "Mirage"
+        # 列：0=地图 1=比分 2=Demo
+        assert win.map_table.item(0, 0).text() == "Inferno"
+        assert win.map_table.item(1, 0).text() == "Mirage"
+        assert "13" in win.map_table.item(0, 1).text()
 
     def test_build_tasks_directory_structure(self, qapp, tmp_path):
         """目录结构应为 保存目录/活动/比赛/对局文件。"""
@@ -193,11 +195,39 @@ class TestMainWindow:
         assert len(tasks) == 1
         assert tasks[0].filename == "FURIA vs Falcons.dem.gz"
 
-    def test_download_all_maps_requires_match(self, qapp, tmp_path):
-        """未解析比赛时点击「下载全部对局」应给出提示且不崩溃。"""
+    def test_download_match_demo_requires_match(self, qapp, tmp_path):
+        """未解析比赛时点击「下载整场 Demo」应给出提示且不崩溃。"""
         win = MainWindow(_make_config(tmp_path))
         assert win.current_match is None
-        win.on_download_all_maps()  # 应弹提示框（离屏下仍可创建）
+        win.on_download_match_demo()  # 应弹提示框（离屏下仍可创建）
+
+    def test_download_match_demo_creates_single_task(self, qapp, tmp_path):
+        """整场 demo 被多张地图共享，点「下载整场 Demo」只生成 1 个任务。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        match = Match(
+            id=2395002,
+            url="https://www.hltv.org/matches/2395002/furia-vs-falcons",
+            team_a="FURIA",
+            team_b="Falcons",
+            event_name="IEM Cologne Major 2026",
+        )
+        shared = DemoLink(
+            url="https://www.hltv.org/download/demo/109068",
+            label="全场录像",
+            demo_id="109068",
+        )
+        detail = MatchDetail(
+            match=match,
+            maps=[
+                MapGame(number=1, name="Mirage", score_a="8", score_b="13", demos=[shared]),
+                MapGame(number=2, name="Anubis", score_a="8", score_b="13", demos=[shared]),
+            ],
+        )
+        win._show_match_detail(detail)
+        win.on_download_match_demo()
+        assert win.dl_table.rowCount() == 1
+        assert win.dl_table.item(0, 0).text() == "FURIA vs Falcons.dem.gz"
 
     def test_open_settings_dialog(self, qapp, tmp_path):
         cfg = _make_config(tmp_path)

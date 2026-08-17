@@ -66,7 +66,6 @@ class MainWindow(QMainWindow):
         self.current_match: MatchDetail | None = None
         self.match_details: dict[int, MatchDetail] = {}   # match_id -> 详情缓存
         self._match_rows: dict[int, int] = {}             # match_id -> 表格行
-        self._map_rows: dict[int, int] = {}               # 对局序号 -> 表格行
         self._task_rows: dict[str, int] = {}              # task_id -> 表格行
         self._batch_total = 0
         self._batch_done = 0
@@ -185,11 +184,12 @@ class MainWindow(QMainWindow):
         self.match_title_label.setStyleSheet("font-weight: bold;")
         layout.addWidget(self.match_title_label)
 
-        # 对局列表
-        self.map_table = QTableWidget(0, 4)
-        self.map_table.setHorizontalHeaderLabels(["选择", "地图", "比分", "Demo"])
+        # 对局列表（仅展示地图与比分；HLTV 每场只提供 1 个整场 demo，
+        # 因此不再提供按对局选择下载）
+        self.map_table = QTableWidget(0, 3)
+        self.map_table.setHorizontalHeaderLabels(["地图", "比分", "Demo"])
         self.map_table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.Stretch
+            0, QHeaderView.ResizeMode.Stretch
         )
         self.map_table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows
@@ -197,18 +197,17 @@ class MainWindow(QMainWindow):
         self.map_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.map_table.setAlternatingRowColors(True)
         self.map_table.verticalHeader().setVisible(False)
-        self.map_table.itemDoubleClicked.connect(self.on_map_double_clicked)
         layout.addWidget(self.map_table, 1)
 
-        # 操作按钮
+        # 操作按钮：只保留“下载整场 Demo”
         btns = QHBoxLayout()
-        self.dl_selected_map_btn = QPushButton("下载选中对局")
-        self.dl_selected_map_btn.clicked.connect(self.on_download_selected_maps)
-        self.dl_all_map_btn = QPushButton("下载全部对局")
-        self.dl_all_map_btn.clicked.connect(self.on_download_all_maps)
+        self.dl_match_btn = QPushButton("下载整场 Demo")
+        self.dl_match_btn.setToolTip(
+            "HLTV 每场比赛只提供 1 个整场 demo 文件（含全部已打地图）"
+        )
+        self.dl_match_btn.clicked.connect(self.on_download_match_demo)
         btns.addStretch(1)
-        btns.addWidget(self.dl_selected_map_btn)
-        btns.addWidget(self.dl_all_map_btn)
+        btns.addWidget(self.dl_match_btn)
         layout.addLayout(btns)
         return box
 
@@ -354,15 +353,6 @@ class MainWindow(QMainWindow):
         if isinstance(match, Match):
             self.load_match(match)
 
-    def on_map_double_clicked(self, item) -> None:
-        """双击对局行 -> 直接下载该对局。"""
-        row = item.row()
-        mp = self.map_table.item(row, 1).data(DATA_ROLE)
-        detail = self.current_match
-        if isinstance(mp, MapGame) and detail is not None:
-            tasks = self._build_tasks(detail, [mp])
-            self._add_tasks(tasks)
-
     def on_view_selected_matches(self) -> None:
         """查看勾选的比赛（第一个显示详情，其余预取缓存）。"""
         matches = self.checked_matches()
@@ -415,22 +405,16 @@ class MainWindow(QMainWindow):
         self.match_url_edit.setText(match.url)
 
         self.map_table.setRowCount(0)
-        self._map_rows.clear()
         self.map_table.setRowCount(len(detail.maps))
         for i, mp in enumerate(detail.maps):
-            check = QTableWidgetItem()
-            check.setCheckState(Qt.CheckState.Unchecked)
-            check.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-
             name = QTableWidgetItem(mp.name)
             name.setData(DATA_ROLE, mp)
             score_text = f"{mp.score_a} : {mp.score_b}".strip(" :") if mp.score_a else "-"
             score = QTableWidgetItem(score_text)
             demo_text = "、".join(d.label for d in mp.demos) if mp.demos else "（无 demo）"
             demo = QTableWidgetItem(demo_text)
-            for col, item in enumerate((check, name, score, demo)):
+            for col, item in enumerate((name, score, demo)):
                 self.map_table.setItem(i, col, item)
-            self._map_rows[mp.number] = i
         self.set_status(f"比赛《{match.title}》解析完成，共 {len(detail.maps)} 个对局")
 
     # ==================================================================
@@ -445,17 +429,6 @@ class MainWindow(QMainWindow):
                 match = self.match_table.item(row, 1).data(DATA_ROLE)
                 if isinstance(match, Match):
                     out.append(match)
-        return out
-
-    def checked_maps(self) -> list[MapGame]:
-        """返回对局列表中勾选的所有对局。"""
-        out: list[MapGame] = []
-        for row in range(self.map_table.rowCount()):
-            item = self.map_table.item(row, 0)
-            if item is not None and item.checkState() == Qt.CheckState.Checked:
-                mp = self.map_table.item(row, 1).data(DATA_ROLE)
-                if isinstance(mp, MapGame):
-                    out.append(mp)
         return out
 
     def _build_tasks(self, detail: MatchDetail, maps: list[MapGame]) -> list[DownloadTask]:
@@ -515,26 +488,20 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 下载入口
     # ------------------------------------------------------------------
-    def on_download_selected_maps(self) -> None:
-        """下载当前比赛中勾选的对局。"""
-        detail = self.current_match
-        if detail is None:
-            QMessageBox.information(self, "提示", "请先解析一场比赛。")
-            return
-        maps = self.checked_maps()
-        if not maps:
-            QMessageBox.information(self, "提示", "请先勾选要下载的对局。")
-            return
-        tasks = self._build_tasks(detail, maps)
-        self._add_tasks(tasks)
+    def on_download_match_demo(self) -> None:
+        """下载当前比赛的整场 demo（HLTV 每场只提供 1 个文件）。
 
-    def on_download_all_maps(self) -> None:
-        """一键下载当前比赛的全部对局。"""
+        _build_tasks 内部会按 demo URL 去重，多张地图共享的整场
+        demo 只会生成一个下载任务。
+        """
         detail = self.current_match
         if detail is None:
             QMessageBox.information(self, "提示", "请先解析一场比赛。")
             return
         tasks = self._build_tasks(detail, detail.maps)
+        if not tasks:
+            QMessageBox.information(self, "提示", "该比赛暂无可下载的 demo。")
+            return
         self._add_tasks(tasks)
 
     def on_download_selected_matches(self) -> None:
