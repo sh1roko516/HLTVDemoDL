@@ -236,11 +236,23 @@ class DownloadManager(QObject):
             self.all_finished.emit()
 
     def _wait_while_paused(self, task: DownloadTask) -> bool:
-        """暂停时阻塞等待；任务被取消或全局停止时返回 False。"""
+        """暂停时阻塞等待；任务被取消或全局停止时返回 False。
+
+        进入暂停时把任务状态标记为 PAUSED，恢复时改回 DOWNLOADING，
+        让 UI 能直观看到“已暂停”状态。
+        """
+        entered_paused = False
         while self._pause_event.is_set():
             if task.cancel_requested or self._stop_event.is_set():
                 return False
+            if not entered_paused:
+                task.update(status=DownloadStatus.PAUSED)
+                self.task_updated.emit(task)
+                entered_paused = True
             self._pause_event.wait(0.25)
+        if entered_paused and task.status == DownloadStatus.PAUSED:
+            task.update(status=DownloadStatus.DOWNLOADING)
+            self.task_updated.emit(task)
         return not (task.cancel_requested or self._stop_event.is_set())
 
     def _download(self, task: DownloadTask) -> None:
