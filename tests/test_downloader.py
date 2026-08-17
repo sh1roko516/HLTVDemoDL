@@ -245,6 +245,66 @@ class TestAutoExtract:
             mgr.stop()
             client.close()
 
+    def test_extraction_does_not_block_downloads(self, tmp_path, zip_url, monkeypatch):
+        """解压应在独立线程进行：第二个下载无需等第一个解压完成。
+
+        把 t1 的解压模拟成耗时操作（1 秒），验证并发=1 时 t2 的下载
+        在 t1 解压结束之前就已下载完成。
+        """
+        import time
+
+        url, _ = zip_url
+        real = DownloadManager._run_extraction
+        extract_ends: dict[str, float] = {}
+
+        def slow_extract(self, task):
+            time.sleep(1.0)  # 模拟耗时解压
+            real(self, task)
+            extract_ends[task.filename] = time.monotonic()
+
+        monkeypatch.setattr(DownloadManager, "_run_extraction", slow_extract)
+
+        mgr, client = self._make_manager(tmp_path, "auto", True)
+        try:
+            t1 = DownloadTask(
+                demo=DemoLink(url=url, label="全场录像"),
+                dest_dir=tmp_path,
+                filename="a.zip",
+                source="t",
+            )
+            t2 = DownloadTask(
+                demo=DemoLink(url=url, label="全场录像"),
+                dest_dir=tmp_path,
+                filename="b.zip",
+                source="t",
+            )
+            mgr.add_tasks([t1, t2])
+            mgr.start()
+
+            # t2 应很快下载完成
+            _wait_status(t2, {DownloadStatus.DONE}, timeout=10)
+            t2_done_at = time.monotonic()
+            # 等待 t1 的解压结束（记录时间）
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and "a.zip" not in extract_ends:
+                time.sleep(0.05)
+            assert "a.zip" in extract_ends, "t1 解压应已完成"
+            # 关键断言：t2 下载完成早于 t1 解压结束，说明解压未阻塞下载
+            assert t2_done_at < extract_ends["a.zip"], (
+                "t2 应在 t1 解压结束前完成下载"
+            )
+            _wait_status(t1, {DownloadStatus.DONE})
+            # 两个任务最终都完成且都完成解压
+            deadline2 = time.monotonic() + 10
+            while time.monotonic() < deadline2:
+                if t1.extracted and t2.extracted:
+                    break
+                time.sleep(0.05)
+            assert t1.extracted and t2.extracted
+        finally:
+            mgr.stop()
+            client.close()
+
 
 class TestConcurrency:
     def test_set_concurrency_increases_workers(self, manager):

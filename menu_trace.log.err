@@ -1,0 +1,2 @@
+QFontDatabase: Cannot find font directory I:/HLTVDemoDL/.venv/Lib/site-packages/PySide6/lib/fonts.
+Note that Qt no longer ships fonts. Deploy some (from https://dejavu-font

@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -148,6 +149,8 @@ class MainWindow(QMainWindow):
         self.match_table.setAlternatingRowColors(True)
         self.match_table.verticalHeader().setVisible(False)
         self.match_table.itemDoubleClicked.connect(self.on_match_double_clicked)
+        self.match_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.match_table.customContextMenuRequested.connect(self._on_match_table_menu)
         layout.addWidget(self.match_table, 1)
 
         # 操作按钮
@@ -205,6 +208,8 @@ class MainWindow(QMainWindow):
         self.map_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.map_table.setAlternatingRowColors(True)
         self.map_table.verticalHeader().setVisible(False)
+        self.map_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.map_table.customContextMenuRequested.connect(self._on_map_table_menu)
         layout.addWidget(self.map_table, 1)
 
         # 操作按钮：只保留“下载整场 Demo”
@@ -266,6 +271,8 @@ class MainWindow(QMainWindow):
         self.dl_table.setAlternatingRowColors(True)
         self.dl_table.verticalHeader().setVisible(False)
         self.dl_table.itemDoubleClicked.connect(self.on_download_double_clicked)
+        self.dl_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.dl_table.customContextMenuRequested.connect(self._on_download_table_menu)
         layout.addWidget(self.dl_table, 1)
         return box
 
@@ -345,26 +352,34 @@ class MainWindow(QMainWindow):
             self._match_rows[m.id] = i
         self._refresh_local_status()
 
+    def _match_dir(self, match: Match) -> Path:
+        """计算一场比赛对应的下载目录：[保存目录]/[活动名]/[比赛名]。"""
+        event_name = match.event_name or (
+            self.current_event.name if self.current_event else ""
+        ) or f"event-{match.event_id or match.id}"
+        return (
+            self.config.save_dir
+            / sanitize_filename(event_name)
+            / sanitize_filename(match.title)
+        )
+
+    def _match_dir_has_files(self, match: Match) -> bool:
+        """判断比赛目录是否已有下载文件（不含 .part 临时文件）。"""
+        match_dir = self._match_dir(match)
+        return match_dir.exists() and any(
+            p.is_file() and p.suffix != ".part" for p in match_dir.iterdir()
+        )
+
     def _refresh_local_status(self) -> None:
-        """检查每个比赛的下载目录（[保存目录]/[活动]/[比赛]）是否已有文件，
-        有则在“本地状态”列标记，方便一眼看出哪些比赛已下载过。"""
-        if self.current_event is None:
-            return
-        save_root = self.config.save_dir
+        """检查每个比赛的下载目录是否已有文件，有则在“本地状态”列标记。"""
         for row in range(self.match_table.rowCount()):
             match = self.match_table.item(row, 1).data(DATA_ROLE)
             if not isinstance(match, Match):
                 continue
-            event_name = match.event_name or self.current_event.name
-            match_dir = save_root / sanitize_filename(event_name) / sanitize_filename(
-                match.title
-            )
-            has_files = match_dir.exists() and any(
-                p.is_file() and p.suffix != ".part" for p in match_dir.iterdir()
-            )
+            has_files = self._match_dir_has_files(match)
             item = self.match_table.item(row, 5)
             item.setText("✔ 已下载" if has_files else "")
-            item.setToolTip(str(match_dir) if has_files else "")
+            item.setToolTip(str(self._match_dir(match)) if has_files else "")
 
     # ------------------------------------------------------------------
     # 比赛详情解析
@@ -383,6 +398,165 @@ class MainWindow(QMainWindow):
         match = self.match_table.item(row, 1).data(DATA_ROLE)
         if isinstance(match, Match):
             self.load_match(match)
+
+    # ==================================================================
+    # 右键菜单（比赛列表 / 对局列表 / 下载列表）
+    # ==================================================================
+    def _row_match_at(self, pos) -> Match | None:
+        """返回右键位置所在行的比赛。"""
+        row = self.match_table.indexAt(pos).row()
+        if row < 0:
+            return None
+        match = self.match_table.item(row, 1).data(DATA_ROLE)
+        return match if isinstance(match, Match) else None
+
+    def _on_match_table_menu(self, pos) -> None:
+        """比赛列表右键菜单。"""
+        match = self._row_match_at(pos)
+        if match is None:
+            return
+        menu = self._build_match_menu(match)
+        menu.exec(self.match_table.viewport().mapToGlobal(pos))
+
+    def _build_match_menu(self, match: Match) -> QMenu:
+        """构建比赛右键菜单（与弹出分离，便于测试）。"""
+        menu = QMenu(self)
+        menu.addAction("查看比赛详情", lambda: self.dispatch_match_action("view", match))
+        menu.addAction("下载整场 Demo", lambda: self.dispatch_match_action("download", match))
+        menu.addSeparator()
+        menu.addAction("在浏览器中打开比赛页", lambda: self.dispatch_match_action("open", match))
+        menu.addAction("复制比赛链接", lambda: self.dispatch_match_action("copy_link", match))
+        checked = self._is_match_checked(match)
+        menu.addAction(
+            "取消勾选" if checked else "勾选该比赛",
+            lambda: self.dispatch_match_action("toggle_check", match),
+        )
+        menu.addSeparator()
+        act_dir = menu.addAction(
+            "打开下载目录", lambda: self.dispatch_match_action("open_dir", match)
+        )
+        act_dir.setEnabled(self._match_dir_has_files(match))
+        return menu
+
+    def _is_match_checked(self, match: Match) -> bool:
+        """比赛是否已勾选。"""
+        for row in range(self.match_table.rowCount()):
+            if self.match_table.item(row, 1).data(DATA_ROLE) is match:
+                return (
+                    self.match_table.item(row, 0).checkState()
+                    == Qt.CheckState.Checked
+                )
+        return False
+
+    def dispatch_match_action(self, action: str, match: Match) -> None:
+        """执行比赛右键菜单动作（单独抽出便于测试）。"""
+        if action == "view":
+            self.load_match(match)
+        elif action == "download":
+            self._download_matches([match])
+        elif action == "open":
+            QDesktopServices.openUrl(QUrl(match.url))
+        elif action == "copy_link":
+            QApplication.clipboard().setText(match.url)
+            self.set_status(f"已复制比赛链接：{match.url}")
+        elif action == "toggle_check":
+            for row in range(self.match_table.rowCount()):
+                if self.match_table.item(row, 1).data(DATA_ROLE) is match:
+                    item = self.match_table.item(row, 0)
+                    item.setCheckState(
+                        Qt.CheckState.Unchecked
+                        if item.checkState() == Qt.CheckState.Checked
+                        else Qt.CheckState.Checked
+                    )
+                    break
+        elif action == "open_dir":
+            match_dir = self._match_dir(match)
+            match_dir.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(match_dir)))
+
+    def _on_map_table_menu(self, pos) -> None:
+        """对局列表右键菜单。"""
+        row = self.map_table.indexAt(pos).row()
+        if row < 0 or self.current_match is None:
+            return
+        mp = self.map_table.item(row, 0).data(DATA_ROLE)
+        menu = self._build_map_menu(mp)
+        menu.exec(self.map_table.viewport().mapToGlobal(pos))
+
+    def _build_map_menu(self, mp: MapGame) -> QMenu:
+        """构建对局右键菜单。"""
+        menu = QMenu(self)
+        menu.addAction(
+            "下载整场 Demo",
+            lambda: self.dispatch_map_action("download", mp),
+        )
+        menu.addAction(
+            "复制地图名",
+            lambda: self.dispatch_map_action("copy_name", mp),
+        )
+        return menu
+
+    def dispatch_map_action(self, action: str, mp: MapGame) -> None:
+        """执行对局右键菜单动作（单独抽出便于测试）。"""
+        if action == "download" and self.current_match is not None:
+            tasks = self._build_tasks(self.current_match, [mp])
+            self._add_tasks(tasks)
+        elif action == "copy_name":
+            QApplication.clipboard().setText(mp.name)
+            self.set_status(f"已复制地图名：{mp.name}")
+
+    def _on_download_table_menu(self, pos) -> None:
+        """下载队列右键菜单。"""
+        row = self.dl_table.indexAt(pos).row()
+        if row < 0:
+            return
+        task = self.dl_table.item(row, 0).data(DATA_ROLE)
+        if not isinstance(task, DownloadTask):
+            return
+        menu = self._build_download_menu(task)
+        menu.exec(self.dl_table.viewport().mapToGlobal(pos))
+
+    def _build_download_menu(self, task: DownloadTask) -> QMenu:
+        """构建下载队列右键菜单。"""
+        menu = QMenu(self)
+        act_cancel = menu.addAction(
+            "取消任务", lambda: self.dispatch_download_action("cancel", task)
+        )
+        act_cancel.setEnabled(
+            task.status
+            in (DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING, DownloadStatus.PAUSED)
+        )
+        menu.addAction(
+            "打开所在目录", lambda: self.dispatch_download_action("open_dir", task)
+        )
+        menu.addAction(
+            "打开文件", lambda: self.dispatch_download_action("open_file", task)
+        )
+        menu.addSeparator()
+        menu.addAction(
+            "复制文件路径", lambda: self.dispatch_download_action("copy_path", task)
+        )
+        menu.addAction(
+            "复制下载链接", lambda: self.dispatch_download_action("copy_url", task)
+        )
+        return menu
+
+    def dispatch_download_action(self, action: str, task: DownloadTask) -> None:
+        """执行下载队列右键菜单动作（单独抽出便于测试）。"""
+        if action == "cancel":
+            self.manager.cancel(task.task_id)
+        elif action == "open_dir":
+            task.dest_dir.mkdir(parents=True, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(task.dest_dir)))
+        elif action == "open_file":
+            if task.dest_path.exists():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(task.dest_path)))
+        elif action == "copy_path":
+            QApplication.clipboard().setText(str(task.dest_path))
+            self.set_status("已复制文件路径")
+        elif action == "copy_url":
+            QApplication.clipboard().setText(task.demo.url)
+            self.set_status("已复制下载链接")
 
     def on_view_selected_matches(self) -> None:
         """查看列表中选中的比赛（高亮行）。

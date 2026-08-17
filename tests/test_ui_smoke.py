@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication
 
 from hltv_demo_dl.config import AppConfig
 from hltv_demo_dl.models import DemoLink, Event, MapGame, Match, MatchDetail
@@ -265,6 +266,84 @@ class TestMainWindow:
         cfg = _make_config(tmp_path)
         dialog = SettingsDialog(cfg)
         assert dialog.concurrent_spin.value() == 3
+
+
+class TestContextMenu:
+    """三个列表的右键菜单动作分发。"""
+
+    def test_match_copy_link_and_toggle(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        win._fill_match_table(_make_matches())
+        match = win.match_table.item(0, 1).data(Qt.ItemDataRole.UserRole)
+
+        # 复制链接
+        win.dispatch_match_action("copy_link", match)
+        assert QApplication.clipboard().text() == match.url
+
+        # 勾选切换
+        assert win.match_table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+        win.dispatch_match_action("toggle_check", match)
+        assert win.match_table.item(0, 0).checkState() == Qt.CheckState.Checked
+        win.dispatch_match_action("toggle_check", match)
+        assert win.match_table.item(0, 0).checkState() == Qt.CheckState.Unchecked
+
+    def test_map_copy_name(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        detail = _make_match_detail()
+        win._show_match_detail(detail)
+        win.dispatch_map_action("copy_name", detail.maps[0])
+        assert QApplication.clipboard().text() == "Inferno"
+
+    def test_download_copy_path(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        detail = _make_match_detail()
+        tasks = win._build_tasks(detail, detail.maps)
+        win._add_tasks(tasks)
+        task = tasks[0]
+        win.dispatch_download_action("copy_path", task)
+        assert QApplication.clipboard().text() == str(task.dest_path)
+        win.dispatch_download_action("copy_url", task)
+        assert QApplication.clipboard().text() == task.demo.url
+
+    def test_build_match_menu(self, qapp, tmp_path):
+        """比赛右键菜单包含预期的动作项。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        win._fill_match_table(_make_matches())
+        match = win.match_table.item(0, 1).data(Qt.ItemDataRole.UserRole)
+        menu = win._build_match_menu(match)
+        texts = [a.text() for a in menu.actions() if a.text()]
+        for expected in ("查看比赛详情", "下载整场 Demo", "在浏览器中打开比赛页",
+                         "复制比赛链接", "勾选该比赛", "打开下载目录"):
+            assert expected in texts, f"缺少菜单项：{expected}"
+        # 未下载时“打开下载目录”不可用
+        act_dir = next(a for a in menu.actions() if a.text() == "打开下载目录")
+        assert not act_dir.isEnabled()
+
+    def test_build_map_menu(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        detail = _make_match_detail()
+        win._show_match_detail(detail)
+        menu = win._build_map_menu(detail.maps[0])
+        texts = [a.text() for a in menu.actions() if a.text()]
+        assert "下载整场 Demo" in texts and "复制地图名" in texts
+
+    def test_build_download_menu(self, qapp, tmp_path):
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        detail = _make_match_detail()
+        tasks = win._build_tasks(detail, detail.maps)
+        win._add_tasks(tasks)
+        menu = win._build_download_menu(tasks[0])
+        texts = [a.text() for a in menu.actions() if a.text()]
+        for expected in ("取消任务", "打开所在目录", "打开文件",
+                         "复制文件路径", "复制下载链接"):
+            assert expected in texts
+        # 排队中的任务“取消任务”可用
+        act_cancel = next(a for a in menu.actions() if a.text() == "取消任务")
+        assert act_cancel.isEnabled()
 
 
 class TestTaskRunner:

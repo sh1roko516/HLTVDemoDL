@@ -13,6 +13,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -24,6 +25,7 @@ from .utils import unique_path
 CHUNK_SIZE = 256 * 1024          # 下载分块大小（256 KB）
 MAX_DOWNLOAD_RETRIES = 3         # 单个任务最大重试次数
 EMIT_INTERVAL = 0.15             # 进度信号节流间隔（秒）
+EXTRACT_WORKERS = 2              # 独立解压线程数（不占用下载并发）
 
 
 class _Worker(threading.Thread):
@@ -81,6 +83,13 @@ class DownloadManager(QObject):
         self._pause_event = threading.Event()   # set = 已暂停
         self._stop_event = threading.Event()    # set = 停止（退出时用）
         self._started = False                   # 是否已调用过 start()
+
+        # 独立的解压线程池：解压不占用下载并发数，
+        # 下载工作线程完成后立即回队列领取下一个任务
+        self._extract_pending = 0
+        self._extractor = ThreadPoolExecutor(
+            max_workers=EXTRACT_WORKERS, thread_name_prefix="extract"
+        )
 
     def set_auto_extract(self, value: bool) -> None:
         """设置下载完成后是否自动解压（设置对话框变更时调用）。"""
@@ -193,6 +202,11 @@ class DownloadManager(QObject):
         with self._workers_lock:
             for w in self._workers:
                 w.retire()
+        try:
+            # 不再接受新的解压任务；进行中的解压让其在退出前尽力完成
+            self._extractor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # 内部实现
@@ -243,9 +257,20 @@ class DownloadManager(QObject):
 
     def _decrement_pending(self, task: DownloadTask) -> None:
         """任务处理完毕（含取消），计数减一并检查是否全部完成。"""
+        self._maybe_all_finished(decrement_pending=True)
+
+    def _extraction_finished(self) -> None:
+        """一次解压结束，检查是否全部完成。"""
+        self._maybe_all_finished(decrement_pending=False)
+
+    def _maybe_all_finished(self, *, decrement_pending: bool) -> None:
+        """下载与解压都清空时发出 all_finished 信号。"""
         with self._pending_lock:
-            self._pending = max(0, self._pending - 1)
-            finished = self._pending == 0
+            if decrement_pending:
+                self._pending = max(0, self._pending - 1)
+            else:
+                self._extract_pending = max(0, self._extract_pending - 1)
+            finished = self._pending == 0 and self._extract_pending == 0
         if finished:
             self.all_finished.emit()
 
@@ -332,9 +357,9 @@ class DownloadManager(QObject):
                     error="",
                 )
                 self.task_updated.emit(task)
-                # 自动解压（在后台工作线程中执行，不阻塞 UI）
+                # 提交到独立解压线程池后立即返回，不阻塞本下载线程
                 if self._auto_extract:
-                    self._auto_extract_task(task)
+                    self._submit_extraction(task)
                 return
 
             except Exception as exc:
@@ -356,15 +381,25 @@ class DownloadManager(QObject):
         task.update(status=DownloadStatus.ERROR, error=last_error)
         self.task_updated.emit(task)
 
-    def _auto_extract_task(self, task: DownloadTask) -> None:
-        """下载完成后自动解压归档文件；结果记录到任务并刷新 UI。
+    def _submit_extraction(self, task: DownloadTask) -> None:
+        """把解压任务提交到独立解压线程池（不占用下载线程）。"""
+        with self._pending_lock:
+            self._extract_pending += 1
+        try:
+            self._extractor.submit(self._run_extraction, task)
+        except RuntimeError:  # 线程池已关闭（应用退出中）
+            with self._pending_lock:
+                self._extract_pending = max(0, self._extract_pending - 1)
+            task.mark_extracted(ok=False, error="解压线程池已关闭")
+            self.task_updated.emit(task)
+
+    def _run_extraction(self, task: DownloadTask) -> None:
+        """在解压线程中执行自动解压；结果记录到任务并刷新 UI。
 
         解压失败不影响下载结果（任务仍为 DONE），只在状态里提示。
         """
         from .archive import ArchiveError, extract_archive
 
-        if task.cancel_requested or self._stop_event.is_set():
-            return
         try:
             extract_archive(task.dest_path)
         except ArchiveError as exc:
@@ -374,6 +409,7 @@ class DownloadManager(QObject):
         else:
             task.mark_extracted(ok=True)
         self.task_updated.emit(task)
+        self._extraction_finished()
 
     def _apply_real_extension(self, task: DownloadTask, resp) -> None:
         """按响应推断真实文件扩展名并修正任务文件名。
