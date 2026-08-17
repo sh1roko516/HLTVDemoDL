@@ -18,3 +18,4 @@ Thumbs.db
 
 # ---- 运行时数据 ----
 *.part
+downloads/
