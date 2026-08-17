@@ -144,19 +144,20 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.match_table, 1)
 
         # 操作按钮
+        # 语义约定：选中 = 表格里高亮的行（查看用）；勾选 = ☑ 复选框（批量下载用）
         btns = QHBoxLayout()
         self.view_match_btn = QPushButton("查看选中比赛")
-        self.view_match_btn.setToolTip("解析勾选的比赛，在下方列出各对局")
+        self.view_match_btn.setToolTip("解析列表中当前选中的（高亮）那场比赛，在下方列出各对局")
         self.view_match_btn.clicked.connect(self.on_view_selected_matches)
-        self.dl_selected_btn = QPushButton("下载选中比赛")
-        self.dl_selected_btn.setToolTip("解析勾选的比赛并下载其全部对局 demo")
-        self.dl_selected_btn.clicked.connect(self.on_download_selected_matches)
+        self.dl_checked_btn = QPushButton("下载已勾选比赛")
+        self.dl_checked_btn.setToolTip("解析勾选（☑）的每一场比赛并下载其整场 demo")
+        self.dl_checked_btn.clicked.connect(self.on_download_checked_matches)
         self.dl_all_btn = QPushButton("下载活动全部比赛")
         self.dl_all_btn.setToolTip("一键下载当前活动下的全部比赛 demo")
         self.dl_all_btn.clicked.connect(self.on_download_all_matches)
         btns.addStretch(1)
         btns.addWidget(self.view_match_btn)
-        btns.addWidget(self.dl_selected_btn)
+        btns.addWidget(self.dl_checked_btn)
         btns.addWidget(self.dl_all_btn)
         layout.addLayout(btns)
         return box
@@ -354,15 +355,18 @@ class MainWindow(QMainWindow):
             self.load_match(match)
 
     def on_view_selected_matches(self) -> None:
-        """查看勾选的比赛（第一个显示详情，其余预取缓存）。"""
-        matches = self.checked_matches()
+        """查看列表中选中的比赛（高亮行）。
+
+        只解析当前选中的那一场比赛（不再轮番解析所有勾选的比赛）；
+        勾选（☑）只用于「下载已勾选比赛」。
+        """
+        matches = self.selected_matches()
         if not matches:
-            QMessageBox.information(self, "提示", "请先在比赛列表中勾选要查看的比赛。")
+            QMessageBox.information(
+                self, "提示", "请先在比赛列表中单击选中（高亮）要查看的比赛。"
+            )
             return
         self.load_match(matches[0])
-        for m in matches[1:]:
-            if m.id not in self.match_details:
-                self._fetch_match_async(m)
 
     def load_match(self, match: Match) -> None:
         """加载比赛详情；已有缓存则直接展示。"""
@@ -421,7 +425,7 @@ class MainWindow(QMainWindow):
     # 下载任务构建
     # ==================================================================
     def checked_matches(self) -> list[Match]:
-        """返回比赛列表中勾选的所有比赛。"""
+        """返回比赛列表中勾选（☑）的所有比赛，用于批量下载。"""
         out: list[Match] = []
         for row in range(self.match_table.rowCount()):
             item = self.match_table.item(row, 0)
@@ -429,6 +433,15 @@ class MainWindow(QMainWindow):
                 match = self.match_table.item(row, 1).data(DATA_ROLE)
                 if isinstance(match, Match):
                     out.append(match)
+        return out
+
+    def selected_matches(self) -> list[Match]:
+        """返回比赛列表中当前选中（高亮行）的比赛，用于查看详情。"""
+        out: list[Match] = []
+        for index in self.match_table.selectionModel().selectedRows():
+            match = self.match_table.item(index.row(), 1).data(DATA_ROLE)
+            if isinstance(match, Match):
+                out.append(match)
         return out
 
     def _build_tasks(self, detail: MatchDetail, maps: list[MapGame]) -> list[DownloadTask]:
@@ -504,11 +517,11 @@ class MainWindow(QMainWindow):
             return
         self._add_tasks(tasks)
 
-    def on_download_selected_matches(self) -> None:
-        """下载勾选的比赛（每个比赛的全部对局）。"""
+    def on_download_checked_matches(self) -> None:
+        """下载勾选（☑）的比赛（每个比赛的整场 demo）。"""
         matches = self.checked_matches()
         if not matches:
-            QMessageBox.information(self, "提示", "请先在比赛列表中勾选要下载的比赛。")
+            QMessageBox.information(self, "提示", "请先在比赛列表中勾选（☑）要下载的比赛。")
             return
         self._download_matches(matches)
 

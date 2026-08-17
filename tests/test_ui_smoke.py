@@ -132,6 +132,19 @@ class TestMainWindow:
         checked = win.checked_matches()
         assert len(checked) == 1 and checked[0].id == 2395002
 
+    def test_selected_matches_uses_row_selection(self, qapp, tmp_path):
+        """「查看选中比赛」应基于高亮行，而不是勾选状态。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        win._fill_match_table(_make_matches())
+        # 勾选第一行（☑）但不选中行 -> 查看时不应返回任何比赛
+        win.match_table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+        assert win.selected_matches() == []
+        # 高亮选中第二行 -> 返回该行比赛
+        win.match_table.selectRow(1)
+        selected = win.selected_matches()
+        assert len(selected) == 1 and selected[0].id == 2395100
+
     def test_show_match_detail(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
         detail = _make_match_detail()
