@@ -56,6 +56,15 @@ def _text(el: Tag | None) -> str:
     return re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
 
 
+def _team_name(el: Tag | None) -> str:
+    """取队伍名：div 取文本，img 取 alt 属性。"""
+    if el is None:
+        return ""
+    if el.name == "img":
+        return (el.get("alt") or "").strip()
+    return _text(el)
+
+
 def _abs(base_url: str, href: str | None) -> str:
     """把相对链接拼成绝对链接。"""
     if not href:
@@ -178,10 +187,15 @@ def parse_results_page(
             continue
         seen.add(match_id)
 
-        # 队伍名：页面上通常有多个 .teamName，取第一个与最后一个
-        team_els = row.select(".teamName")
-        team_a = _text(team_els[0]) if team_els else ""
-        team_b = _text(team_els[-1]) if len(team_els) > 1 else ""
+        # 队伍名：兼容新旧两种结构。
+        # 现代结果页行内是 div.team（文本）+ img[alt]（队名）；老结构是 .teamName。
+        team_els = (
+            row.select(".teamName")
+            or row.select(".team")
+            or row.select("img[alt]")
+        )
+        team_a = _team_name(team_els[0]) if team_els else ""
+        team_b = _team_name(team_els[-1]) if len(team_els) > 1 else ""
 
         score_el = row.select_one(".result-score")
         score = _text(score_el)

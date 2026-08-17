@@ -228,6 +228,31 @@ class TestMainWindow:
         assert win.match_table.item(0, 5).text() == "✔ 已下载"
         assert win.match_table.item(1, 5).text() == ""
 
+    def test_local_status_slug_fallback(self, qapp, tmp_path):
+        """旧版本曾用 URL slug 作为比赛目录名，也应被识别为已下载。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        # 使用带完整 slug 的比赛链接（与真实 HLTV 一致）
+        match = Match(
+            id=2395002,
+            url="https://www.hltv.org/matches/2395002/furia-vs-falcons-iem-cologne-major-2026",
+            team_a="FURIA",
+            team_b="Falcons",
+            event_id=8301,
+            event_name="IEM Cologne Major 2026",
+        )
+        win._fill_match_table([match])
+        # 目录用 URL slug 命名（旧版本下载产物）
+        slug_dir = (
+            win.config.save_dir
+            / "IEM Cologne Major 2026"
+            / "furia-vs-falcons-iem-cologne-major-2026"
+        )
+        slug_dir.mkdir(parents=True)
+        (slug_dir / "old.rar").write_bytes(b"x")
+        win._refresh_local_status()
+        assert win.match_table.item(0, 5).text() == "✔ 已下载"
+
     def test_download_match_demo_requires_match(self, qapp, tmp_path):
         """未解析比赛时点击「下载整场 Demo」应给出提示且不崩溃。"""
         win = MainWindow(_make_config(tmp_path))

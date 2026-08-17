@@ -363,12 +363,30 @@ class MainWindow(QMainWindow):
             / sanitize_filename(match.title)
         )
 
+    def _match_dir_slug(self, match: Match) -> Path:
+        """按比赛链接 slug 计算目录（兜底：旧版本曾用 slug 作为比赛名）。"""
+        event_name = match.event_name or (
+            self.current_event.name if self.current_event else ""
+        ) or f"event-{match.event_id or match.id}"
+        slug = match.url.rstrip("/").rsplit("/", 1)[-1]
+        return (
+            self.config.save_dir
+            / sanitize_filename(event_name)
+            / sanitize_filename(slug)
+        )
+
     def _match_dir_has_files(self, match: Match) -> bool:
         """判断比赛目录是否已有下载文件（不含 .part 临时文件）。"""
-        match_dir = self._match_dir(match)
-        return match_dir.exists() and any(
-            p.is_file() and p.suffix != ".part" for p in match_dir.iterdir()
-        )
+        return self._find_existing_match_dir(match) is not None
+
+    def _find_existing_match_dir(self, match: Match) -> Path | None:
+        """返回已有下载文件的比赛目录（标题目录优先，slug 目录兜底）。"""
+        for candidate in (self._match_dir(match), self._match_dir_slug(match)):
+            if candidate.exists() and any(
+                p.is_file() and p.suffix != ".part" for p in candidate.iterdir()
+            ):
+                return candidate
+        return None
 
     def _refresh_local_status(self) -> None:
         """检查每个比赛的下载目录是否已有文件，有则在“本地状态”列标记。"""
@@ -376,10 +394,10 @@ class MainWindow(QMainWindow):
             match = self.match_table.item(row, 1).data(DATA_ROLE)
             if not isinstance(match, Match):
                 continue
-            has_files = self._match_dir_has_files(match)
+            existing = self._find_existing_match_dir(match)
             item = self.match_table.item(row, 5)
-            item.setText("✔ 已下载" if has_files else "")
-            item.setToolTip(str(self._match_dir(match)) if has_files else "")
+            item.setText("✔ 已下载" if existing else "")
+            item.setToolTip(str(existing) if existing else "")
 
     # ------------------------------------------------------------------
     # 比赛详情解析
@@ -470,7 +488,8 @@ class MainWindow(QMainWindow):
                     )
                     break
         elif action == "open_dir":
-            match_dir = self._match_dir(match)
+            existing = self._find_existing_match_dir(match)
+            match_dir = existing or self._match_dir(match)
             match_dir.mkdir(parents=True, exist_ok=True)
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(match_dir)))
 

@@ -81,7 +81,7 @@ class TestResultsPage:
         assert m1.team_b == "Falcons"
         assert m1.score == "2 - 1"
         assert m1.bo == "BO3"
-        assert m1.date_str == "14/12/2025"
+        assert m1.date_str == "2025-12-15"  # 由 data-zonedgrouping-entry-unix 解析
         assert m1.event_name == "IEM Cologne Major 2026"
         assert m1.event_id == 8301
         assert m1.url == (
