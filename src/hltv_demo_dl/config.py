@@ -50,6 +50,7 @@ class AppConfig:
         "http_backend": "auto",     # 网络引擎：auto / curl_cffi / httpx
         "browser_fallback": True,   # 页面被 Cloudflare 拦截时用真实浏览器兜底
         "auto_extract": True,       # 下载完成后自动解压归档文件
+        "theme": "auto",            # 界面主题：auto / light / dark
     }
 
     def __init__(self, path: Path | None = None) -> None:
@@ -175,6 +176,18 @@ class AppConfig:
     @auto_extract.setter
     def auto_extract(self, value: bool) -> None:
         self._data["auto_extract"] = bool(value)
+
+    @property
+    def theme(self) -> str:
+        """界面主题：auto / light / dark。"""
+        value = str(self._data.get("theme", "auto"))
+        return value if value in ("auto", "light", "dark") else "auto"
+
+    @theme.setter
+    def theme(self, value: str) -> None:
+        self._data["theme"] = (
+            value if value in ("auto", "light", "dark") else "auto"
+        )
 
     def as_dict(self) -> dict:
         """返回全部配置（供 UI 读取/展示）。"""
