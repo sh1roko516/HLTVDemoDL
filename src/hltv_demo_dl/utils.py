@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 # Windows 文件名中不允许出现的字符（Linux/macOS 上同样保守处理）
 _ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -56,3 +57,15 @@ def format_speed(bytes_per_sec: float | None) -> str:
     if bytes_per_sec is None or bytes_per_sec < 0:
         return "-"
     return f"{human_size(bytes_per_sec)}/s"
+
+
+def unique_path(path: Path) -> Path:
+    """若目标文件已存在，自动追加 (2)/(3)… 后缀，避免覆盖已有文件。"""
+    if not path.exists():
+        return path
+    stem, suffix = path.stem, path.suffix
+    for i in range(2, 1000):
+        candidate = path.with_name(f"{stem} ({i}){suffix}")
+        if not candidate.exists():
+            return candidate
+    return path

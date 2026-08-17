@@ -1,0 +1,331 @@
+"""下载管理器：并发下载 demo，支持暂停/继续/取消/断点续传。
+
+设计：
+- 使用 N 个工作线程从队列取任务（N = 并发数，可在运行中调整）；
+- 暂停 = 设置暂停事件，工作线程在分块循环之间等待，暂停期间连接
+  空闲可能被服务器断开，续传时自动用 Range 断点续传；
+- 所有进度通过 Qt 信号推送给主线程，UI 只做展示，互不阻塞；
+- 取消 = 置取消标志，工作线程在下一个分块处响应并清理临时文件。
+"""
+
+from __future__ import annotations
+
+import queue
+import threading
+import time
+from pathlib import Path
+
+import httpx
+from PySide6.QtCore import QObject, Signal
+
+from .hltv_client import HLTVClient, HLTVError
+from .models import DownloadStatus, DownloadTask
+
+CHUNK_SIZE = 256 * 1024          # 下载分块大小（256 KB）
+MAX_DOWNLOAD_RETRIES = 3         # 单个任务最大重试次数
+EMIT_INTERVAL = 0.15             # 进度信号节流间隔（秒）
+
+
+class _Worker(threading.Thread):
+    """一个下载工作线程；支持“退役”（并发数调小时退出）。"""
+
+    def __init__(self, manager: "DownloadManager") -> None:
+        super().__init__(daemon=True)
+        self.manager = manager
+        self._retire = threading.Event()
+
+    def retire(self) -> None:
+        """请求该线程在处理完当前任务后退出。"""
+        self._retire.set()
+
+    def retire_requested(self) -> bool:
+        return self._retire.is_set()
+
+    def run(self) -> None:
+        self.manager._worker_loop(self)
+
+
+class DownloadManager(QObject):
+    """下载任务队列与线程池。"""
+
+    # ---- Qt 信号（工作线程发出，UI 主线程接收）----
+    task_added = Signal(object)      # DownloadTask：有新任务入队
+    task_updated = Signal(object)    # DownloadTask：进度/状态变化
+    task_removed = Signal(str)       # task_id：任务从列表移除
+    all_finished = Signal()          # 队列全部处理完毕
+
+    def __init__(self, client: HLTVClient, concurrency: int = 3, parent: QObject | None = None) -> None:
+        super().__init__(parent)
+        self._client = client
+        self._concurrency = max(1, int(concurrency))
+
+        self._queue: queue.Queue[DownloadTask] = queue.Queue()
+        self._tasks: dict[str, DownloadTask] = {}
+        self._tasks_lock = threading.Lock()
+
+        self._workers: list[_Worker] = []
+        self._workers_lock = threading.Lock()
+
+        self._active = 0
+        self._active_lock = threading.Lock()
+        self._pending = 0
+        self._pending_lock = threading.Lock()
+
+        self._pause_event = threading.Event()   # set = 已暂停
+        self._stop_event = threading.Event()    # set = 停止（退出时用）
+
+    # ------------------------------------------------------------------
+    # 队列管理
+    # ------------------------------------------------------------------
+    def add_tasks(self, tasks: list[DownloadTask]) -> None:
+        """把一组下载任务加入队列并广播。"""
+        with self._tasks_lock:
+            for task in tasks:
+                self._tasks[task.task_id] = task
+                self._queue.put(task)
+                with self._pending_lock:
+                    self._pending += 1
+                self.task_added.emit(task)
+
+    def get_task(self, task_id: str) -> DownloadTask | None:
+        with self._tasks_lock:
+            return self._tasks.get(task_id)
+
+    def cancel(self, task_id: str) -> None:
+        """取消一个任务（排队中或下载中均可）。"""
+        with self._tasks_lock:
+            task = self._tasks.get(task_id)
+        if task is None:
+            return
+        task.request_cancel()
+        task.update(status=DownloadStatus.CANCELED)
+        self.task_updated.emit(task)
+
+    def remove_finished(self) -> int:
+        """从列表中移除所有已结束（完成/失败/取消）的任务，返回移除数量。"""
+        removed = 0
+        with self._tasks_lock:
+            for tid, task in list(self._tasks.items()):
+                if task.status in (
+                    DownloadStatus.DONE,
+                    DownloadStatus.ERROR,
+                    DownloadStatus.CANCELED,
+                ):
+                    del self._tasks[tid]
+                    removed += 1
+                    self.task_removed.emit(tid)
+        return removed
+
+    def task_count(self) -> tuple[int, int]:
+        """返回 (总任务数, 已结束任务数)。"""
+        with self._tasks_lock:
+            total = len(self._tasks)
+            done = sum(
+                1
+                for t in self._tasks.values()
+                if t.status
+                in (DownloadStatus.DONE, DownloadStatus.ERROR, DownloadStatus.CANCELED)
+            )
+        return total, done
+
+    # ------------------------------------------------------------------
+    # 运行控制
+    # ------------------------------------------------------------------
+    def start(self) -> None:
+        """开始/继续下载：解除暂停并确保有足够的工作线程。"""
+        self._stop_event.clear()
+        self._pause_event.clear()
+        self._ensure_workers(self._concurrency)
+
+    def pause(self) -> None:
+        """暂停：工作线程在分块之间等待，不再领取新任务。"""
+        self._pause_event.set()
+
+    def resume(self) -> None:
+        """继续下载。"""
+        self._pause_event.clear()
+
+    @property
+    def paused(self) -> bool:
+        return self._pause_event.is_set()
+
+    @property
+    def concurrency(self) -> int:
+        return self._concurrency
+
+    def set_concurrency(self, n: int) -> None:
+        """动态调整并发数：增加则补充线程，减少则让多余线程退役。"""
+        n = max(1, int(n))
+        old = self._concurrency
+        self._concurrency = n
+        if n > old:
+            self._ensure_workers(n)
+        elif n < old:
+            with self._workers_lock:
+                alive = [w for w in self._workers if w.is_alive()]
+                for w in alive[: old - n]:
+                    w.retire()
+                self._workers = alive
+
+    def stop(self) -> None:
+        """停止所有工作线程（应用退出时调用）。"""
+        self._stop_event.set()
+        self._pause_event.clear()  # 唤醒等待中的线程让它们检查停止标志
+        with self._workers_lock:
+            for w in self._workers:
+                w.retire()
+
+    # ------------------------------------------------------------------
+    # 内部实现
+    # ------------------------------------------------------------------
+    def _ensure_workers(self, n: int) -> None:
+        """确保存活的工作线程数量不少于 n。"""
+        with self._workers_lock:
+            self._workers = [w for w in self._workers if w.is_alive()]
+            missing = max(0, n - len(self._workers))
+            for _ in range(missing):
+                worker = _Worker(self)
+                worker.start()
+                self._workers.append(worker)
+
+    def _worker_loop(self, worker: _Worker) -> None:
+        """工作线程主循环：取任务 -> 下载 -> 收尾。"""
+        while not self._stop_event.is_set():
+            if worker.retire_requested():
+                break
+            # 暂停时等待（暂停同样阻止领取新任务）
+            while self._pause_event.is_set() and not self._stop_event.is_set():
+                if worker.retire_requested():
+                    break
+                self._pause_event.wait(0.25)
+            if self._stop_event.is_set() or worker.retire_requested():
+                break
+
+            try:
+                task = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+
+            if task.status == DownloadStatus.CANCELED:
+                # 领取前就被取消的任务：直接跳过
+                self._queue.task_done()
+                self._decrement_pending(task)
+                continue
+
+            with self._active_lock:
+                self._active += 1
+            try:
+                self._download(task)
+            finally:
+                with self._active_lock:
+                    self._active -= 1
+                self._queue.task_done()
+                self._decrement_pending(task)
+
+    def _decrement_pending(self, task: DownloadTask) -> None:
+        """任务处理完毕（含取消），计数减一并检查是否全部完成。"""
+        with self._pending_lock:
+            self._pending = max(0, self._pending - 1)
+            finished = self._pending == 0
+        if finished:
+            self.all_finished.emit()
+
+    def _wait_while_paused(self, task: DownloadTask) -> bool:
+        """暂停时阻塞等待；任务被取消或全局停止时返回 False。"""
+        while self._pause_event.is_set():
+            if task.cancel_requested or self._stop_event.is_set():
+                return False
+            self._pause_event.wait(0.25)
+        return not (task.cancel_requested or self._stop_event.is_set())
+
+    def _download(self, task: DownloadTask) -> None:
+        """下载单个任务：分块写入、暂停/取消检查、失败重试（Range 续传）。"""
+        task.update(status=DownloadStatus.DOWNLOADING, error="")
+        self.task_updated.emit(task)
+
+        try:
+            task.dest_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            task.update(status=DownloadStatus.ERROR, error=f"无法创建目录：{exc}")
+            self.task_updated.emit(task)
+            return
+
+        last_error = ""
+        for attempt in range(1, MAX_DOWNLOAD_RETRIES + 1):
+            if not self._wait_while_paused(task) or task.cancel_requested:
+                self._finish_canceled(task)
+                return
+
+            # 已下载的字节数（用于断点续传）
+            try:
+                start = task.part_path.stat().st_size if task.part_path.exists() else 0
+            except OSError:
+                start = 0
+
+            resp = None
+            try:
+                resp, total, resumed = self._client.open_demo_stream(
+                    task.demo, start or None
+                )
+                if not resumed and start > 0:
+                    # 服务器不支持 Range：清空临时文件从头下载
+                    task.part_path.unlink(missing_ok=True)
+                    start = 0
+                task.update(total=total)
+
+                downloaded = start
+                last_emit = time.monotonic()
+                # 打开临时文件（续传追加 / 全新写入）
+                with task.part_path.open("ab" if start else "wb") as fh:
+                    for chunk in resp.iter_bytes(CHUNK_SIZE):
+                        if task.cancel_requested or not self._wait_while_paused(task):
+                            self._finish_canceled(task)
+                            return
+                        fh.write(chunk)
+                        downloaded += len(chunk)
+                        task.update(downloaded=downloaded)
+                        now = time.monotonic()
+                        if now - last_emit >= EMIT_INTERVAL:
+                            last_emit = now
+                            self.task_updated.emit(task)
+
+                # 下载完成：临时文件改名为最终文件
+                resp.close()
+                resp = None
+                task.part_path.replace(task.dest_path)
+                task.update(
+                    downloaded=task.total_bytes or downloaded,
+                    status=DownloadStatus.DONE,
+                    error="",
+                )
+                self.task_updated.emit(task)
+                return
+
+            except (HLTVError, httpx.HTTPError, OSError) as exc:
+                if resp is not None:
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                last_error = str(exc)
+                if attempt < MAX_DOWNLOAD_RETRIES:
+                    time.sleep(2**attempt)  # 退避重试
+            except Exception as exc:  # 其他意外异常，直接失败
+                last_error = str(exc)
+                break
+
+        # 重试耗尽（正常结束 for 循环或意外异常 break 后到达此处）
+        if task.cancel_requested or self._stop_event.is_set():
+            self._finish_canceled(task)
+            return
+        task.update(status=DownloadStatus.ERROR, error=last_error)
+        self.task_updated.emit(task)
+
+    def _finish_canceled(self, task: DownloadTask) -> None:
+        """取消收尾：删除临时文件，保持 CANCELED 状态。"""
+        try:
+            task.part_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        task.update(status=DownloadStatus.CANCELED)
+        self.task_updated.emit(task)
