@@ -143,3 +143,33 @@ class TestMatchPage:
         for name, html in _iter_live("match"):
             detail = parse_match_page(html, "https://www.hltv.org/matches/0/x")
             assert detail.match.id >= 0
+
+
+class TestMatchPageModern:
+    """现代(2026) HLTV 结构：禁用地图过滤 + 整场 demo。"""
+
+    def test_parse_modern(self):
+        detail = parse_match_page(
+            _load("match_modern.html"),
+            "https://www.hltv.org/matches/2395002/furia-vs-falcons-iem-cologne-major-2026",
+        )
+        assert detail.match.team_a == "FURIA"
+        assert detail.match.team_b == "Falcons"
+        assert detail.match.event_name == "IEM Cologne Major 2026"
+
+        # 只保留 3 张已打地图（Dust2/Nuke 为禁用地图应被过滤）
+        assert [mp.name for mp in detail.maps] == ["Mirage", "Anubis", "Inferno"]
+
+        # 比分解析
+        m1 = detail.maps[0]
+        assert m1.score_a == "8" and m1.score_b == "13"
+
+        # 每张地图都挂上了整场 demo（同一 URL）
+        demo_url = "https://www.hltv.org/download/demo/109068"
+        for mp in detail.maps:
+            assert len(mp.demos) == 1
+            d = mp.demos[0]
+            assert d.url == demo_url
+            assert d.demo_id == "109068"
+            assert "全场" in d.label
+            assert d.referer.endswith("/matches/2395002/furia-vs-falcons-iem-cologne-major-2026")

@@ -167,6 +167,32 @@ class TestMainWindow:
         assert win.dl_table.rowCount() == 2
         assert win.dl_table.item(0, 0).text() == "01-Inferno.dem.gz"
 
+    def test_build_tasks_dedupe_match_demo(self, qapp, tmp_path):
+        """多张地图共享同一个整场 demo 时，应只生成一个下载任务。"""
+        win = MainWindow(_make_config(tmp_path))
+        win.current_event = _make_event()
+        match = Match(
+            id=2395002,
+            url="https://www.hltv.org/matches/2395002/furia-vs-falcons",
+            team_a="FURIA",
+            team_b="Falcons",
+            event_name="IEM Cologne Major 2026",
+        )
+        shared = DemoLink(
+            url="https://www.hltv.org/download/demo/109068",
+            label="全场录像",
+            demo_id="109068",
+        )
+        maps = [
+            MapGame(number=1, name="Mirage", demos=[shared]),
+            MapGame(number=2, name="Anubis", demos=[shared]),
+        ]
+        detail = MatchDetail(match=match, maps=maps)
+        tasks = win._build_tasks(detail, detail.maps)
+        # 两张地图共享同一 demo URL -> 去重为 1 个任务，以比赛命名
+        assert len(tasks) == 1
+        assert tasks[0].filename == "FURIA vs Falcons.dem.gz"
+
     def test_download_all_maps_requires_match(self, qapp, tmp_path):
         """未解析比赛时点击「下载全部对局」应给出提示且不崩溃。"""
         win = MainWindow(_make_config(tmp_path))

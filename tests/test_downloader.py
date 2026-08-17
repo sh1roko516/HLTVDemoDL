@@ -1,15 +1,12 @@
 """下载管理器集成测试：用本地 HTTP 服务器模拟 demo 下载。
 
 - 测试并发下载、断点续传（Range）、暂停/继续、取消；
+- 覆盖 curl_cffi（auto）与 httpx 两个网络后端；
 - 不需要真实网络与 HLTV，任何环境都可运行。
 """
 
 from __future__ import annotations
 
-import http.server
-import os
-import socketserver
-import threading
 import time
 from pathlib import Path
 
@@ -21,66 +18,18 @@ from hltv_demo_dl.hltv_client import HLTVClient
 from hltv_demo_dl.models import DemoLink, DownloadStatus, DownloadTask
 
 
-# ---------------------------------------------------------------------------
-# 本地 HTTP 服务器（支持 Range 断点续传）
-# ---------------------------------------------------------------------------
-class _RangeHandler(http.server.BaseHTTPRequestHandler):
-    """返回固定内容的简单服务器；支持 Range: bytes=N- 请求。"""
+@pytest.fixture(params=["auto", "httpx"])
+def manager(request, tmp_path: Path, file_server):
+    """一个就绪的 DownloadManager（并发 2）；覆盖两个网络后端。
 
-    payload: bytes = b""
-
-    def log_message(self, *args):  # 静默日志
-        pass
-
-    def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 接口名
-        total = len(self.payload)
-        start = 0
-        status = 200
-        range_header = self.headers.get("Range")
-        if range_header and range_header.startswith("bytes="):
-            spec = range_header[len("bytes="):].split("-")[0]
-            if spec.isdigit():
-                start = int(spec)
-                status = 206
-
-        body = self.payload[start:]
-        self.send_response(status)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Accept-Ranges", "bytes")
-        if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{total - 1}/{total}")
-        self.end_headers()
-        self.wfile.write(body)
-
-
-@pytest.fixture()
-def file_server(tmp_path: Path):
-    """启动本地服务器，payload 为 512KB 的随机数据。"""
-    payload = os.urandom(512 * 1024)
-    _RangeHandler.payload = payload
-
-    class Server(socketserver.ThreadingTCPServer):
-        allow_reuse_address = True
-        daemon_threads = True  # 请求处理线程不阻塞进程退出
-
-    server = Server(("127.0.0.1", 0), _RangeHandler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    port = server.server_address[1]
-    try:
-        yield f"http://127.0.0.1:{port}", payload
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-@pytest.fixture()
-def manager(tmp_path: Path, file_server):
-    """一个就绪的 DownloadManager（配置：无代理、并发 2）。"""
+    - auto：优先 curl_cffi（浏览器指纹模拟）
+    - httpx：标准请求后端
+    """
     base_url, payload = file_server
     config = AppConfig()
     config.save_dir = tmp_path
     config.concurrent = 2
+    config.http_backend = request.param
     client = HLTVClient(config)
     mgr = DownloadManager(client, concurrency=2)
     try:
@@ -225,6 +174,21 @@ class TestRangeResume:
         _wait_status(task, {DownloadStatus.DONE})
         assert task.downloaded_bytes == len(payload)
         assert task.total_bytes == len(payload)
+
+
+class TestExtensionFix:
+    def test_rename_to_real_extension(self, manager):
+        """服务器真实格式是 .rar 时，任务文件名应被自动修正。"""
+        mgr, base_url, payload, tmp_path = manager
+        # URL 路径以 .rar 结尾（模拟 HLTV 整场 demo 的 CDN 地址）
+        demo = DemoLink(url=f"{base_url}/demorar/full.rar", label="全场录像")
+        task = DownloadTask(demo=demo, dest_dir=tmp_path, filename="demo.dem.gz", source="测试")
+        mgr.add_tasks([task])
+        mgr.start()
+        _wait_status(task, {DownloadStatus.DONE})
+        assert task.dest_path.name == "demo.rar", task.dest_path.name
+        assert task.dest_path.read_bytes() == payload
+        assert not task.part_path.exists()
 
 
 class TestConcurrency:
