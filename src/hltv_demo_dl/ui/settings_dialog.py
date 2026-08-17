@@ -5,6 +5,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -55,17 +56,38 @@ class SettingsDialog(QDialog):
 
         self.ua_edit = QLineEdit(config.user_agent)
 
+        # 网络引擎：默认 auto（优先 curl_cffi 浏览器指纹模拟，绕过 Cloudflare）
+        self.backend_combo = QComboBox()
+        self.backend_combo.addItem("自动（推荐：curl_cffi 浏览器指纹模拟）", "auto")
+        self.backend_combo.addItem("curl_cffi（浏览器指纹模拟）", "curl_cffi")
+        self.backend_combo.addItem("httpx（标准请求）", "httpx")
+        idx = self.backend_combo.findData(config.http_backend)
+        self.backend_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.backend_combo.setToolTip(
+            "curl_cffi 会模拟 Chrome 的 TLS 指纹与请求特征，"
+            "被 Cloudflare 拦截时优先选择它"
+        )
+
         self.auto_start_check = QCheckBox("添加下载任务后自动开始下载")
         self.auto_start_check.setChecked(config.auto_start)
+
+        self.browser_check = QCheckBox("页面被 Cloudflare 拦截时用真实浏览器兜底（需安装 Playwright）")
+        self.browser_check.setChecked(config.browser_fallback)
+        self.browser_check.setToolTip(
+            "未安装时可在项目目录执行：uv sync --extra browser\n"
+            "（会额外下载 Chromium，首次约 150MB）"
+        )
 
         # ---- 布局 ----
         form = QFormLayout()
         form.addRow("下载保存目录", save_row)
         form.addRow("代理服务器", self.proxy_edit)
+        form.addRow("网络引擎", self.backend_combo)
         form.addRow("同时下载数", self.concurrent_spin)
         form.addRow("请求超时", self.timeout_spin)
         form.addRow("User-Agent", self.ua_edit)
         form.addRow("", self.auto_start_check)
+        form.addRow("", self.browser_check)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -110,9 +132,11 @@ class SettingsDialog(QDialog):
         # 写回配置
         self._config.save_dir = save_dir
         self._config.proxy = proxy
+        self._config.http_backend = self.backend_combo.currentData()
         self._config.concurrent = self.concurrent_spin.value()
         self._config.timeout = self.timeout_spin.value()
         self._config.user_agent = self.ua_edit.text()
         self._config.auto_start = self.auto_start_check.isChecked()
+        self._config.browser_fallback = self.browser_check.isChecked()
         self._config.save()
         self.accept()

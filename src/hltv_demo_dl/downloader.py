@@ -15,11 +15,11 @@ import threading
 import time
 from pathlib import Path
 
-import httpx
 from PySide6.QtCore import QObject, Signal
 
-from .hltv_client import HLTVClient, HLTVError
+from .hltv_client import HLTVClient
 from .models import DownloadStatus, DownloadTask
+from .utils import unique_path
 
 CHUNK_SIZE = 256 * 1024          # 下载分块大小（256 KB）
 MAX_DOWNLOAD_RETRIES = 3         # 单个任务最大重试次数
@@ -285,8 +285,10 @@ class DownloadManager(QObject):
             resp = None
             try:
                 resp, total, resumed = self._client.open_demo_stream(
-                    task.demo, start or None
+                    task.demo, start
                 )
+                # 服务器可能返回真实格式（如整场 demo 是 .rar），修正扩展名
+                self._apply_real_extension(task, resp)
                 if not resumed and start > 0:
                     # 服务器不支持 Range：清空临时文件从头下载
                     task.part_path.unlink(missing_ok=True)
@@ -321,7 +323,9 @@ class DownloadManager(QObject):
                 self.task_updated.emit(task)
                 return
 
-            except (HLTVError, httpx.HTTPError, OSError) as exc:
+            except Exception as exc:
+                # 统一捕获：curl_cffi / httpx / HLTVError / 文件 IO 等都可能抛异常，
+                # 一律记录错误并按退避重试（支持 Range 的任务自动断点续传）
                 if resp is not None:
                     try:
                         resp.close()
@@ -330,15 +334,57 @@ class DownloadManager(QObject):
                 last_error = str(exc)
                 if attempt < MAX_DOWNLOAD_RETRIES:
                     time.sleep(2**attempt)  # 退避重试
-            except Exception as exc:  # 其他意外异常，直接失败
-                last_error = str(exc)
-                break
 
         # 重试耗尽（正常结束 for 循环或意外异常 break 后到达此处）
         if task.cancel_requested or self._stop_event.is_set():
             self._finish_canceled(task)
             return
         task.update(status=DownloadStatus.ERROR, error=last_error)
+        self.task_updated.emit(task)
+
+    def _apply_real_extension(self, task: DownloadTask, resp) -> None:
+        """按响应推断真实文件扩展名并修正任务文件名。
+
+        HLTV 的整场 demo 是 .rar（早期是 .dem.gz），Content-Disposition
+        通常没有，只能从重定向后的最终 URL 推断；推断不到就保持原名。
+        """
+        real_ext = ""
+        # 1) Content-Disposition 里的文件名
+        disposition = resp.get_header("Content-Disposition")
+        if disposition:
+            import re
+
+            m = re.search(r"filename\*?=(?:UTF-8''|\")?([^;\"]+)", disposition, re.I)
+            if m:
+                name = m.group(1).strip().strip('"')
+                ext = Path(name).suffix.lower()
+                if 2 <= len(ext) <= 6:
+                    real_ext = ext
+        # 2) 最终 URL 的扩展名
+        if not real_ext:
+            final_path = (resp.final_url or "").split("?", 1)[0].split("#", 1)[0]
+            ext = Path(final_path).suffix.lower()
+            if 2 <= len(ext) <= 6:
+                real_ext = ext
+        if not real_ext or task.filename.lower().endswith(real_ext):
+            return
+
+        # 换扩展名并处理重名（unique_path）
+        # 注意：文件名可能是 "xx.dem.gz" 等多段后缀，需全部去掉再拼新后缀
+        old_name = task.filename
+        stem = old_name.partition(".")[0] if "." in old_name else old_name
+        new_filename = stem + real_ext
+        new_dest = unique_path(task.dest_dir / new_filename)
+        new_part = task.dest_dir / (new_dest.name + ".part")
+
+        try:
+            if task.part_path.exists():
+                task.part_path.rename(new_part)
+        except OSError:
+            pass
+        task.filename = new_dest.name
+        task.dest_path = new_dest
+        task.part_path = new_part
         self.task_updated.emit(task)
 
     def _finish_canceled(self, task: DownloadTask) -> None:

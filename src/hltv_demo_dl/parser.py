@@ -259,27 +259,59 @@ def _parse_demo_links(container: Tag, page_url: str) -> list[DemoLink]:
     return out
 
 
-def _parse_map_holder(holder: Tag, index: int, page_url: str) -> MapGame:
-    """解析单个地图容器。"""
+def _parse_map_holder(holder: Tag, index: int, page_url: str) -> MapGame | None:
+    """解析单个地图容器；禁用（veto）的地图返回 None。
+
+    现代 HLTV 结构：.mapholder 内 .mapname 为地图名，
+    两队比分在 .results-team-score；未打地图（vetoed）没有 .played
+    标记且比分为 “-”，应被过滤。
+    """
     name_el = holder.select_one(".mapname")
     name = _text(name_el) if name_el else f"地图 {index}"
 
-    score = ""
-    score_el = holder.select_one(".map-score") or holder.select_one(".map-result-score")
-    if score_el is not None:
-        score = _text(score_el)
-    if not score:
-        sm = _SCORE_RE.search(holder.get_text(" ", strip=True))
-        if sm:
-            score = f"{sm.group(1)} : {sm.group(2)}"
+    # 两队比分（.results-team-score 是主要来源，其余为历史布局兜底）
+    score_els = holder.select(".results-team-score")
+    score_a = _text(score_els[0]) if score_els else ""
+    score_b = _text(score_els[-1]) if len(score_els) > 1 else ""
+    if not score_a and not score_b:
+        score_el = holder.select_one(".map-score") or holder.select_one(
+            ".map-result-score"
+        )
+        if score_el is not None:
+            score_a = _text(score_el)
+        if not score_a:
+            sm = _SCORE_RE.search(holder.get_text(" ", strip=True))
+            if sm:
+                score_a, score_b = sm.group(1), sm.group(2)
+
+    demos = _parse_demo_links(holder, page_url)
+
+    # 过滤禁用地图：没有已打标记、没有数字比分、也没有 demo 链接
+    played = holder.select_one(".played")
+    has_numeric_scores = any(
+        re.fullmatch(r"\d+", s) for s in (score_a, score_b) if s
+    )
+    if played is None and not has_numeric_scores and not demos:
+        return None
 
     return MapGame(
         number=index,
         name=name,
-        score_a=score,
-        score_b="",
-        demos=_parse_demo_links(holder, page_url),
+        score_a=score_a if score_a not in ("-", "") else "",
+        score_b=score_b if score_b not in ("-", "") else "",
+        demos=demos,
     )
+
+
+def _is_within_any(anchor: Tag, holders: list[Tag]) -> bool:
+    """判断锚点是否位于任一地图容器内部。"""
+    for holder in holders:
+        node = anchor.parent
+        while node is not None:
+            if node is holder:
+                return True
+            node = node.parent
+    return False
 
 
 def parse_match_page(html: str, match_url: str) -> MatchDetail:
@@ -322,12 +354,63 @@ def parse_match_page(html: str, match_url: str) -> MatchDetail:
 
     maps: list[MapGame] = []
     if holders:
-        maps = [_parse_map_holder(h, i, match_url) for i, h in enumerate(holders, 1)]
+        index = 0
+        for holder in holders:
+            parsed = _parse_map_holder(holder, index + 1, match_url)
+            if parsed is not None:
+                index += 1
+                maps.append(parsed)
     else:
         # 兜底：全页 demo 链接，尽量按“最近的含地图名容器”分组
         maps = _fallback_maps(soup, match_url)
 
+    # 现代 HLTV 只有“整场 demo”（位于 VOD 弹窗，不在 mapholder 内）：
+    # 若各地图都没有自己的 demo，则把整场 demo 挂到每张已打地图上
+    match_demos = _collect_match_demos(soup, holders, match_url)
+    if maps and not any(mp.demos for mp in maps) and match_demos:
+        shared = [
+            DemoLink(url=d.url, label="全场录像", demo_id=d.demo_id, referer=d.referer)
+            for d in match_demos
+        ]
+        for mp in maps:
+            mp.demos = list(shared)
+    elif not maps and match_demos:
+        # 连地图信息都没有时，至少给出“全场”一个下载入口
+        maps = [MapGame(number=1, name="全场", demos=list(match_demos))]
+
     return MatchDetail(match=match, maps=maps)
+
+
+def _collect_match_demos(
+    soup: BeautifulSoup, holders: list[Tag], page_url: str
+) -> list[DemoLink]:
+    """收集“比赛级”demo：不在任何地图容器内的 /download/demo 链接。
+
+    现代 HLTV 把整场 demo 放在 VOD 弹窗（.vod-popup）里，一个比赛
+    通常只有一个文件，包含全部已打地图。
+    """
+    out: list[DemoLink] = []
+    seen: set[str] = set()
+    for a in soup.select("a[href*='/download/demo']"):
+        if holders and _is_within_any(a, holders):
+            continue  # 属于某张地图自己的 demo，跳过
+        href = a.get("href") or ""
+        if not href:
+            continue
+        url = _abs(page_url, href)
+        if url in seen:
+            continue
+        seen.add(url)
+        m = _DEMO_ID_RE.search(href)
+        out.append(
+            DemoLink(
+                url=url,
+                label="全场录像",
+                demo_id=m.group(1) if m else "",
+                referer=page_url,
+            )
+        )
+    return out
 
 
 def _fallback_maps(soup: BeautifulSoup, page_url: str) -> list[MapGame]:

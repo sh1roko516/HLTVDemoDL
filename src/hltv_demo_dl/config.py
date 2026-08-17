@@ -47,6 +47,8 @@ class AppConfig:
         "timeout": 30.0,            # HTTP 请求超时（秒）
         "user_agent": DEFAULT_USER_AGENT,
         "auto_start": True,         # 添加下载任务后是否自动开始
+        "http_backend": "auto",     # 网络引擎：auto / curl_cffi / httpx
+        "browser_fallback": True,   # 页面被 Cloudflare 拦截时用真实浏览器兜底
     }
 
     def __init__(self, path: Path | None = None) -> None:
@@ -142,6 +144,27 @@ class AppConfig:
     @auto_start.setter
     def auto_start(self, value: bool) -> None:
         self._data["auto_start"] = bool(value)
+
+    @property
+    def http_backend(self) -> str:
+        """网络引擎：auto（默认，优先 curl_cffi）/ curl_cffi / httpx。"""
+        value = str(self._data.get("http_backend", "auto"))
+        return value if value in ("auto", "curl_cffi", "httpx") else "auto"
+
+    @http_backend.setter
+    def http_backend(self, value: str) -> None:
+        self._data["http_backend"] = (
+            value if value in ("auto", "curl_cffi", "httpx") else "auto"
+        )
+
+    @property
+    def browser_fallback(self) -> bool:
+        """页面被 Cloudflare 拦截时，是否用真实浏览器（Playwright）兜底。"""
+        return bool(self._data.get("browser_fallback", True))
+
+    @browser_fallback.setter
+    def browser_fallback(self, value: bool) -> None:
+        self._data["browser_fallback"] = bool(value)
 
     def as_dict(self) -> dict:
         """返回全部配置（供 UI 读取/展示）。"""

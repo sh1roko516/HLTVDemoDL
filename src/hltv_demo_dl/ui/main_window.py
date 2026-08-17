@@ -471,13 +471,25 @@ class MainWindow(QMainWindow):
         match_dir = event_dir / sanitize_filename(match.title)
 
         tasks: list[DownloadTask] = []
+        seen_urls: set[str] = set()  # 同一 demo（如整场录像）只下载一次
         for mp in maps:
             if not mp.demos:
                 continue
             for demo in mp.demos:
-                # 文件名：序号-地图名（-演示标签）.dem.gz，如 "01-Inferno.dem.gz"
-                label = "" if demo.label.lower() == "demo" else f"-{sanitize_filename(demo.label)}"
-                base = f"{mp.number:02d}-{sanitize_filename(mp.name)}{label}"
+                if demo.url in seen_urls:
+                    continue  # 多张地图共享同一个整场 demo，去重
+                seen_urls.add(demo.url)
+                if "全场" in demo.label:
+                    # 整场录像：以比赛名命名（HLTV 现在的整场 demo 是 .rar）
+                    base = sanitize_filename(match.title)
+                else:
+                    # 单图 demo：序号-地图名（-标签）
+                    label = (
+                        ""
+                        if demo.label.lower() == "demo"
+                        else f"-{sanitize_filename(demo.label)}"
+                    )
+                    base = f"{mp.number:02d}-{sanitize_filename(mp.name)}{label}"
                 filename = sanitize_filename(f"{base}.dem.gz")
                 # 已存在同名文件时自动加序号，避免覆盖
                 dest = unique_path(match_dir / filename)
@@ -704,11 +716,13 @@ class MainWindow(QMainWindow):
         """打开设置对话框。"""
         dialog = SettingsDialog(self.config, self)
         if dialog.exec():
-            # 代理/UA 变化后重建网络客户端
+            # 代理/UA/网络引擎变化后重建网络客户端
             self.client.rebuild()
             self.manager.set_concurrency(self.config.concurrent)
             self.concurrent_spin.setValue(self.config.concurrent)
-            self.set_status("设置已保存。")
+            self.set_status(
+                f"设置已保存（当前网络引擎：{self.client.backend_label}）。"
+            )
 
     def show_about(self) -> None:
         """关于对话框。"""
@@ -745,7 +759,14 @@ class MainWindow(QMainWindow):
         QApplication.processEvents()  # 及时刷新，避免看起来卡顿
 
     def closeEvent(self, event) -> None:
-        """退出前停止下载线程并关闭网络连接。"""
+        """退出前停止下载线程、关闭网络连接与浏览器进程。"""
         self.manager.stop()
         self.client.close()
+        # 关闭可能残留的 Playwright 浏览器进程
+        try:
+            from ..browser import close_browser
+
+            close_browser()
+        except Exception:
+            pass
         super().closeEvent(event)
