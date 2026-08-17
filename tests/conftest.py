@@ -25,17 +25,27 @@ def qapp():
 # 本地 HTTP 测试服务器（模拟 demo 下载，支持 Range 断点续传）
 # ---------------------------------------------------------------------------
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
-    """本地测试服务器：/demo/* 返回二进制载荷，其余路径返回文本页面。"""
+    """本地测试服务器。
+
+    - /demo/*    返回二进制载荷（模拟 demo 文件）
+    - /demozip/* 返回 zip 载荷（测试自动解压）
+    - 其余路径   返回文本页面
+    """
 
     payload: bytes = b""
+    zip_payload: bytes = b""
     page_text: str = "<html><body><h1>test page</h1></body></html>"
 
     def log_message(self, *args):  # 静默日志
         pass
 
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 接口名
-        # 文本页面（测试页面请求）
-        if not self.path.startswith("/demo"):
+        if self.path.startswith("/demozip"):
+            body_data = self.zip_payload
+        elif self.path.startswith("/demo"):
+            body_data = self.payload
+        else:
+            # 文本页面（测试页面请求）
             body = self.page_text.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
@@ -43,8 +53,8 @@ class _RangeHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(body)
             return
 
-        # demo 二进制下载（支持 Range 断点续传）
-        total = len(self.payload)
+        # 二进制下载（支持 Range 断点续传）
+        total = len(body_data)
         start = 0
         status = 200
         range_header = self.headers.get("Range")
@@ -54,7 +64,7 @@ class _RangeHandler(http.server.BaseHTTPRequestHandler):
                 start = int(spec)
                 status = 206
 
-        body = self.payload[start:]
+        body = body_data[start:]
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Accept-Ranges", "bytes")
@@ -83,3 +93,18 @@ def file_server():
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.fixture()
+def zip_url(file_server):
+    """构造一个 zip 下载地址，返回 (url, zip_bytes)。"""
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("match.dem", b"demo-data")
+    data = buf.getvalue()
+    _RangeHandler.zip_payload = data
+    base_url, _ = file_server
+    return f"{base_url}/demozip/match.zip", data

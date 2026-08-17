@@ -130,6 +130,8 @@ class DownloadTask:
         self.downloaded_bytes: int = 0
         self.status: DownloadStatus = DownloadStatus.QUEUED
         self.error: str = ""
+        self.extracted: bool = False     # 下载后是否已自动解压成功
+        self.extract_error: str = ""     # 自动解压失败时的错误信息
 
         self._lock = threading.RLock()
         self._cancel_event = threading.Event()
@@ -156,6 +158,12 @@ class DownloadTask:
             if error is not None:
                 self.error = error
 
+    def mark_extracted(self, ok: bool, error: str = "") -> None:
+        """记录自动解压结果（线程安全）。"""
+        with self._lock:
+            self.extracted = ok
+            self.extract_error = error if not ok else ""
+
     def snapshot(self) -> dict:
         """返回当前状态的只读快照，供 UI 线程刷新。"""
         with self._lock:
@@ -168,6 +176,8 @@ class DownloadTask:
                 "total": self.total_bytes,
                 "status": self.status,
                 "error": self.error,
+                "extracted": self.extracted,
+                "extract_error": self.extract_error,
             }
 
     def request_cancel(self) -> None:

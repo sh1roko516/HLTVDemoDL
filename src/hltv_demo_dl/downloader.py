@@ -54,10 +54,17 @@ class DownloadManager(QObject):
     task_removed = Signal(str)       # task_id：任务从列表移除
     all_finished = Signal()          # 队列全部处理完毕
 
-    def __init__(self, client: HLTVClient, concurrency: int = 3, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        client: HLTVClient,
+        concurrency: int = 3,
+        auto_extract: bool = True,
+        parent: QObject | None = None,
+    ) -> None:
         super().__init__(parent)
         self._client = client
         self._concurrency = max(1, int(concurrency))
+        self._auto_extract = bool(auto_extract)   # 下载完成后自动解压
 
         self._queue: queue.Queue[DownloadTask] = queue.Queue()
         self._tasks: dict[str, DownloadTask] = {}
@@ -74,6 +81,10 @@ class DownloadManager(QObject):
         self._pause_event = threading.Event()   # set = 已暂停
         self._stop_event = threading.Event()    # set = 停止（退出时用）
         self._started = False                   # 是否已调用过 start()
+
+    def set_auto_extract(self, value: bool) -> None:
+        """设置下载完成后是否自动解压（设置对话框变更时调用）。"""
+        self._auto_extract = bool(value)
 
     # ------------------------------------------------------------------
     # 队列管理
@@ -321,6 +332,9 @@ class DownloadManager(QObject):
                     error="",
                 )
                 self.task_updated.emit(task)
+                # 自动解压（在后台工作线程中执行，不阻塞 UI）
+                if self._auto_extract:
+                    self._auto_extract_task(task)
                 return
 
             except Exception as exc:
@@ -340,6 +354,25 @@ class DownloadManager(QObject):
             self._finish_canceled(task)
             return
         task.update(status=DownloadStatus.ERROR, error=last_error)
+        self.task_updated.emit(task)
+
+    def _auto_extract_task(self, task: DownloadTask) -> None:
+        """下载完成后自动解压归档文件；结果记录到任务并刷新 UI。
+
+        解压失败不影响下载结果（任务仍为 DONE），只在状态里提示。
+        """
+        from .archive import ArchiveError, extract_archive
+
+        if task.cancel_requested or self._stop_event.is_set():
+            return
+        try:
+            extract_archive(task.dest_path)
+        except ArchiveError as exc:
+            task.mark_extracted(ok=False, error=str(exc))
+        except Exception as exc:  # 意外异常也按解压失败处理
+            task.mark_extracted(ok=False, error=f"{type(exc).__name__}: {exc}")
+        else:
+            task.mark_extracted(ok=True)
         self.task_updated.emit(task)
 
     def _apply_real_extension(self, task: DownloadTask, resp) -> None:

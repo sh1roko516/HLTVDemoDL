@@ -71,6 +71,13 @@ class SettingsDialog(QDialog):
         self.auto_start_check = QCheckBox("添加下载任务后自动开始下载")
         self.auto_start_check.setChecked(config.auto_start)
 
+        self.auto_extract_check = QCheckBox("下载完成后自动解压（.rar/.zip/.gz/.bz2 等）")
+        self.auto_extract_check.setChecked(config.auto_extract)
+        self.auto_extract_check.setToolTip(
+            "解压到下载文件所在目录；.rar 需要系统装有 7-Zip / WinRAR，"
+            "或使用 Windows 11 自带的 tar"
+        )
+
         self.browser_check = QCheckBox("页面被 Cloudflare 拦截时用真实浏览器兜底（需安装 Playwright）")
         self.browser_check.setChecked(config.browser_fallback)
         self.browser_check.setToolTip(
@@ -87,6 +94,7 @@ class SettingsDialog(QDialog):
         form.addRow("请求超时", self.timeout_spin)
         form.addRow("User-Agent", self.ua_edit)
         form.addRow("", self.auto_start_check)
+        form.addRow("", self.auto_extract_check)
         form.addRow("", self.browser_check)
 
         buttons = QDialogButtonBox(
@@ -137,6 +145,7 @@ class SettingsDialog(QDialog):
         self._config.timeout = self.timeout_spin.value()
         self._config.user_agent = self.ua_edit.text()
         self._config.auto_start = self.auto_start_check.isChecked()
+        self._config.auto_extract = self.auto_extract_check.isChecked()
         self._config.browser_fallback = self.browser_check.isChecked()
         self._config.save()
         self.accept()

@@ -58,7 +58,12 @@ class MainWindow(QMainWindow):
 
         # ---- 核心对象 ----
         self.client = HLTVClient(config)
-        self.manager = DownloadManager(self.client, config.concurrent, parent=self)
+        self.manager = DownloadManager(
+            self.client,
+            config.concurrent,
+            auto_extract=config.auto_extract,
+            parent=self,
+        )
         self.thread_pool = QThreadPool.globalInstance()
 
         # ---- 状态数据 ----
@@ -128,9 +133,11 @@ class MainWindow(QMainWindow):
         row.addWidget(self.parse_event_btn)
         layout.addLayout(row)
 
-        # 比赛列表
-        self.match_table = QTableWidget(0, 5)
-        self.match_table.setHorizontalHeaderLabels(["选择", "比赛", "日期", "赛制", "比分"])
+        # 比赛列表（最后一列“本地状态”提示该比赛是否已下载过）
+        self.match_table = QTableWidget(0, 6)
+        self.match_table.setHorizontalHeaderLabels(
+            ["选择", "比赛", "日期", "赛制", "比分", "本地状态"]
+        )
         self.match_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.ResizeMode.Stretch
         )
@@ -318,7 +325,7 @@ class MainWindow(QMainWindow):
         self.set_status(f"已解析活动《{event.name}》，共 {len(matches)} 场比赛")
 
     def _fill_match_table(self, matches: list[Match]) -> None:
-        """把比赛列表写入表格。"""
+        """把比赛列表写入表格，并刷新本地下载状态提示。"""
         self.match_table.setRowCount(0)
         self._match_rows.clear()
         self.match_table.setRowCount(len(matches))
@@ -332,9 +339,32 @@ class MainWindow(QMainWindow):
             date = QTableWidgetItem(m.date_str)
             bo = QTableWidgetItem(m.bo)
             score = QTableWidgetItem(m.score)
-            for col, item in enumerate((check, name, date, bo, score)):
+            local = QTableWidgetItem("")  # 本地状态：已下载提示
+            for col, item in enumerate((check, name, date, bo, score, local)):
                 self.match_table.setItem(i, col, item)
             self._match_rows[m.id] = i
+        self._refresh_local_status()
+
+    def _refresh_local_status(self) -> None:
+        """检查每个比赛的下载目录（[保存目录]/[活动]/[比赛]）是否已有文件，
+        有则在“本地状态”列标记，方便一眼看出哪些比赛已下载过。"""
+        if self.current_event is None:
+            return
+        save_root = self.config.save_dir
+        for row in range(self.match_table.rowCount()):
+            match = self.match_table.item(row, 1).data(DATA_ROLE)
+            if not isinstance(match, Match):
+                continue
+            event_name = match.event_name or self.current_event.name
+            match_dir = save_root / sanitize_filename(event_name) / sanitize_filename(
+                match.title
+            )
+            has_files = match_dir.exists() and any(
+                p.is_file() and p.suffix != ".part" for p in match_dir.iterdir()
+            )
+            item = self.match_table.item(row, 5)
+            item.setText("✔ 已下载" if has_files else "")
+            item.setToolTip(str(match_dir) if has_files else "")
 
     # ------------------------------------------------------------------
     # 比赛详情解析
@@ -466,17 +496,19 @@ class MainWindow(QMainWindow):
                     continue  # 多张地图共享同一个整场 demo，去重
                 seen_urls.add(demo.url)
                 if "全场" in demo.label:
-                    # 整场录像：以比赛名命名（HLTV 现在的整场 demo 是 .rar）
+                    # 整场录像：以比赛名命名；HLTV 现在的整场 demo 是 .rar
                     base = sanitize_filename(match.title)
+                    ext = ".rar"
                 else:
-                    # 单图 demo：序号-地图名（-标签）
+                    # 单图 demo：序号-地图名（-标签），扩展名为 .dem.gz
                     label = (
                         ""
                         if demo.label.lower() == "demo"
                         else f"-{sanitize_filename(demo.label)}"
                     )
                     base = f"{mp.number:02d}-{sanitize_filename(mp.name)}{label}"
-                filename = sanitize_filename(f"{base}.dem.gz")
+                    ext = ".dem.gz"
+                filename = sanitize_filename(f"{base}{ext}")
                 # 已存在同名文件时自动加序号，避免覆盖
                 dest = unique_path(match_dir / filename)
                 tasks.append(
@@ -628,10 +660,21 @@ class MainWindow(QMainWindow):
             self.dl_table.item(row, 2).setText(human_size(snap["downloaded"]))
 
         status_text = status.label_zh
-        if status == DownloadStatus.ERROR and snap["error"]:
+        if status == DownloadStatus.DONE:
+            # 自动解压结果合并进状态文案
+            if snap["extracted"]:
+                status_text = "已完成·已解压"
+            elif snap["extract_error"]:
+                status_text = "已完成·解压失败"
+        elif status == DownloadStatus.ERROR and snap["error"]:
             status_text += f"：{snap['error'][:80]}"
         self.dl_table.item(row, 4).setText(status_text)
-        self.dl_table.item(row, 4).setToolTip(snap["error"])
+        tip = snap["extract_error"] or snap["error"]
+        self.dl_table.item(row, 4).setToolTip(tip)
+
+        # 任务完成时刷新比赛列表的“本地状态”标记
+        if status == DownloadStatus.DONE:
+            self._refresh_local_status()
 
     def _on_task_removed(self, task_id: str) -> None:
         """任务移除（清空已完成）：重建下载表格。"""
@@ -699,7 +742,9 @@ class MainWindow(QMainWindow):
             # 代理/UA/网络引擎变化后重建网络客户端
             self.client.rebuild()
             self.manager.set_concurrency(self.config.concurrent)
+            self.manager.set_auto_extract(self.config.auto_extract)
             self.concurrent_spin.setValue(self.config.concurrent)
+            self._refresh_local_status()
             self.set_status(
                 f"设置已保存（当前网络引擎：{self.client.backend_label}）。"
             )

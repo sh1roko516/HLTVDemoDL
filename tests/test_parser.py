@@ -162,6 +162,44 @@ class TestMatchPage:
             detail = parse_match_page(html, "https://www.hltv.org/matches/0/x")
             assert detail.match.id >= 0
 
+    def test_event_name_prefers_time_and_event(self):
+        """回归：活动名应取比赛头部的 timeAndEvent 链接，
+        而不是导航下拉里的 Archive 等占位项。"""
+        html = """
+        <html><body>
+        <!-- 导航下拉 -->
+        <div class="dropdown">
+          <a class="dropdown-link" href="/events/archive">Archive</a>
+          <a class="dropdown-link" href="/events/8261/esports-world-cup-2026">Live Esports World Cup '26</a>
+        </div>
+        <div class="match-page">
+          <div class="standard-box teamsBox">
+            <div class="timeAndEvent">
+              <div class="event text-ellipsis">
+                <a href="/events/8301/iem-cologne-major-2026">IEM Cologne Major 2026</a>
+              </div>
+            </div>
+            <div class="teamName">FURIA</div>
+            <div class="teamName">Falcons</div>
+          </div>
+        </div>
+        </body></html>
+        """
+        detail = parse_match_page(html, "https://www.hltv.org/matches/2395002/furia-vs-falcons")
+        assert detail.match.event_name == "IEM Cologne Major 2026"
+
+    def test_event_name_strips_finished_prefix(self):
+        """event-hub-top 文案带 "Finished " 前缀时应去掉。"""
+        html = """
+        <html><body>
+        <a class="event-hub-top" href="/events/8301/iem-cologne-major-2026">Finished IEM Cologne Major 2026</a>
+        <div class="teamName">A</div>
+        <div class="teamName">B</div>
+        </body></html>
+        """
+        detail = parse_match_page(html, "https://www.hltv.org/matches/1/x")
+        assert detail.match.event_name == "IEM Cologne Major 2026"
+
 
 class TestMatchPageModern:
     """现代(2026) HLTV 结构：禁用地图过滤 + 整场 demo。"""

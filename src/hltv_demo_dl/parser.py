@@ -317,6 +317,25 @@ def _parse_map_holder(holder: Tag, index: int, page_url: str) -> MapGame | None:
     )
 
 
+def _first_real_event_link(soup: BeautifulSoup) -> Tag | None:
+    """兜底：取页面上第一个“真实”的活动链接。
+
+    排除导航下拉（class 含 dropdown，如 Archive / Live ...）与
+    /events/archive 这类非具体赛事链接。
+    """
+    for a in soup.select("a[href*='/events/']"):
+        href = a.get("href") or ""
+        classes = " ".join(a.get("class") or [])
+        if "dropdown" in classes:
+            continue
+        if href.rstrip("/").endswith("/archive") or href.rstrip("/").endswith(
+            "/archive/"
+        ):
+            continue
+        return a
+    return None
+
+
 def _is_within_any(anchor: Tag, holders: list[Tag]) -> bool:
     """判断锚点是否位于任一地图容器内部。"""
     for holder in holders:
@@ -346,12 +365,17 @@ def parse_match_page(html: str, match_url: str) -> MatchDetail:
         # 只有一个标题文本（如 "FURIA vs Falcons"）时用它兜底
         match.team_a = h1_text
 
-    # 活动名：页面上指向活动页的链接
-    event_el = soup.select_one("a[href*='/events/'] .event-name") or soup.select_one(
-        "a[href*='/events/']"
+    # 活动名：优先比赛头部的 timeAndEvent 区域，其次排除导航下拉的兜底
+    event_el = (
+        soup.select_one(".timeAndEvent a[href*='/events/']")
+        or soup.select_one(".event a[href*='/events/']")
+        or soup.select_one("a.event-hub-top")
+        or _first_real_event_link(soup)
     )
     if event_el is not None:
         ev_text = _text(event_el)
+        # 有的布局文案带前缀，如 "Finished IEM Cologne Major 2026"
+        ev_text = re.sub(r"^Finished\s+", "", ev_text, flags=re.I)
         # 排除 "Event" 之类的占位文本
         if ev_text and ev_text.lower() not in ("event", "hltv"):
             match.event_name = ev_text

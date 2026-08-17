@@ -116,7 +116,7 @@ class TestMainWindow:
         win = MainWindow(_make_config(tmp_path))
         assert win.windowTitle() == "HLTV Demo 下载器"
         # 三个区域的标题
-        assert win.match_table.columnCount() == 5
+        assert win.match_table.columnCount() == 6  # 含“本地状态”列
         assert win.map_table.columnCount() == 3  # 地图/比分/Demo（无勾选列）
         assert win.dl_table.columnCount() == 5
 
@@ -204,9 +204,28 @@ class TestMainWindow:
         ]
         detail = MatchDetail(match=match, maps=maps)
         tasks = win._build_tasks(detail, detail.maps)
-        # 两张地图共享同一 demo URL -> 去重为 1 个任务，以比赛命名
+        # 两张地图共享同一 demo URL -> 去重为 1 个任务，以比赛命名，后缀 .rar
         assert len(tasks) == 1
-        assert tasks[0].filename == "FURIA vs Falcons.dem.gz"
+        assert tasks[0].filename == "FURIA vs Falcons.rar"
+
+    def test_local_status_column(self, qapp, tmp_path):
+        """比赛目录已存在文件时，“本地状态”列应标记已下载。"""
+        win = MainWindow(_make_config(tmp_path))
+        event = _make_event()
+        win.current_event = event
+        matches = _make_matches()
+        win._fill_match_table(matches)
+        # 初始没有下载目录 -> 无标记
+        assert win.match_table.item(0, 5).text() == ""
+        # 创建第一场比赛的下载目录并放一个文件
+        match_dir = (
+            win.config.save_dir / "IEM Cologne Major 2026" / matches[0].title
+        )
+        match_dir.mkdir(parents=True)
+        (match_dir / "demo.rar").write_bytes(b"x")
+        win._refresh_local_status()
+        assert win.match_table.item(0, 5).text() == "✔ 已下载"
+        assert win.match_table.item(1, 5).text() == ""
 
     def test_download_match_demo_requires_match(self, qapp, tmp_path):
         """未解析比赛时点击「下载整场 Demo」应给出提示且不崩溃。"""
@@ -240,7 +259,7 @@ class TestMainWindow:
         win._show_match_detail(detail)
         win.on_download_match_demo()
         assert win.dl_table.rowCount() == 1
-        assert win.dl_table.item(0, 0).text() == "FURIA vs Falcons.dem.gz"
+        assert win.dl_table.item(0, 0).text() == "FURIA vs Falcons.rar"
 
     def test_open_settings_dialog(self, qapp, tmp_path):
         cfg = _make_config(tmp_path)

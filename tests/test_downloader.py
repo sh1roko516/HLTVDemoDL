@@ -191,6 +191,61 @@ class TestExtensionFix:
         assert not task.part_path.exists()
 
 
+class TestAutoExtract:
+    """下载完成后自动解压。"""
+
+    def _make_manager(self, tmp_path, backend: str, auto_extract: bool):
+        config = AppConfig()
+        config.save_dir = tmp_path
+        config.http_backend = backend
+        client = HLTVClient(config)
+        mgr = DownloadManager(client, concurrency=1, auto_extract=auto_extract)
+        return mgr, client
+
+    def test_auto_extract_zip(self, tmp_path, zip_url):
+        """开启自动解压：zip 下载完成后自动解压出内部文件。"""
+        url, _ = zip_url
+        for backend in ("auto", "httpx"):
+            mgr, client = self._make_manager(tmp_path / backend, backend, True)
+            try:
+                task = DownloadTask(
+                    demo=DemoLink(url=url, label="全场录像"),
+                    dest_dir=tmp_path / backend,
+                    filename="match.zip",
+                    source="t",
+                )
+                mgr.add_tasks([task])
+                mgr.start()
+                _wait_status(task, {DownloadStatus.DONE})
+                # zip 已解压出 match.dem
+                assert (tmp_path / backend / "match.dem").read_bytes() == b"demo-data"
+                assert task.extracted is True
+            finally:
+                mgr.stop()
+                client.close()
+
+    def test_auto_extract_disabled(self, tmp_path, zip_url):
+        """关闭自动解压：只保留 zip 归档，不产生解压文件。"""
+        url, _ = zip_url
+        mgr, client = self._make_manager(tmp_path, "auto", False)
+        try:
+            task = DownloadTask(
+                demo=DemoLink(url=url, label="全场录像"),
+                dest_dir=tmp_path,
+                filename="match.zip",
+                source="t",
+            )
+            mgr.add_tasks([task])
+            mgr.start()
+            _wait_status(task, {DownloadStatus.DONE})
+            assert (tmp_path / "match.zip").exists()
+            assert not (tmp_path / "match.dem").exists()
+            assert task.extracted is False
+        finally:
+            mgr.stop()
+            client.close()
+
+
 class TestConcurrency:
     def test_set_concurrency_increases_workers(self, manager):
         mgr, base_url, payload, tmp_path = manager

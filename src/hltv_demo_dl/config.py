@@ -49,6 +49,7 @@ class AppConfig:
         "auto_start": True,         # 添加下载任务后是否自动开始
         "http_backend": "auto",     # 网络引擎：auto / curl_cffi / httpx
         "browser_fallback": True,   # 页面被 Cloudflare 拦截时用真实浏览器兜底
+        "auto_extract": True,       # 下载完成后自动解压归档文件
     }
 
     def __init__(self, path: Path | None = None) -> None:
@@ -165,6 +166,15 @@ class AppConfig:
     @browser_fallback.setter
     def browser_fallback(self, value: bool) -> None:
         self._data["browser_fallback"] = bool(value)
+
+    @property
+    def auto_extract(self) -> bool:
+        """下载完成后是否自动解压归档文件（.rar/.zip/.gz/.bz2 等）。"""
+        return bool(self._data.get("auto_extract", True))
+
+    @auto_extract.setter
+    def auto_extract(self, value: bool) -> None:
+        self._data["auto_extract"] = bool(value)
 
     def as_dict(self) -> dict:
         """返回全部配置（供 UI 读取/展示）。"""
