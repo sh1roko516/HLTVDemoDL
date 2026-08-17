@@ -205,6 +205,59 @@ class TestMainWindow:
         assert dialog.concurrent_spin.value() == 3
 
 
+class TestTaskRunner:
+    """后台任务辅助的回归测试。"""
+
+    def test_fn_without_progress_param(self, qapp):
+        """回归：目标函数不接受 progress 参数时不应注入，避免 TypeError。"""
+        from hltv_demo_dl.ui.workers import TaskRunner
+
+        calls: list[str] = []
+
+        def fetch_match(url: str, extra: str = "") -> str:
+            calls.append(url)
+            return url
+
+        runner = TaskRunner(fetch_match, "https://www.hltv.org/matches/1/x")
+        runner.run()  # 同步执行；若注入 progress 会抛 TypeError
+        assert calls == ["https://www.hltv.org/matches/1/x"]
+
+    def test_fn_with_progress_param(self, qapp):
+        """目标函数接受 progress 参数时，应注入可调用的进度回调。"""
+        from hltv_demo_dl.ui.workers import TaskRunner
+
+        received = {}
+
+        def fetch(url: str, progress=None) -> str:
+            received["progress"] = progress
+            return url
+
+        runner = TaskRunner(fetch, "https://www.hltv.org/matches/1/x")
+        runner.run()
+        assert callable(received["progress"])
+
+    def test_bound_method_without_progress(self, qapp, tmp_path, monkeypatch):
+        """回归：绑定方法（如 client.get_match_detail）不应收到 progress。"""
+        from hltv_demo_dl.config import AppConfig
+        from hltv_demo_dl.hltv_client import HLTVClient
+        from hltv_demo_dl.ui.workers import TaskRunner
+
+        fixture = (
+            Path(__file__).parent / "fixtures" / "match_2395002.html"
+        ).read_text(encoding="utf-8")
+
+        config = AppConfig(path=tmp_path / "c.json")
+        config.http_backend = "httpx"
+        client = HLTVClient(config)
+        monkeypatch.setattr(client, "_request_html", lambda url: fixture)
+        runner = TaskRunner(client.get_match_detail, "https://www.hltv.org/matches/2395002/x")
+        errors: list[str] = []
+        runner.signals.error.connect(errors.append)
+        runner.run()
+        client.close()
+        assert errors == [], f"不应报错：{errors}"
+
+
 class TestUtils:
     def test_sanitize_filename(self):
         from hltv_demo_dl.utils import sanitize_filename
