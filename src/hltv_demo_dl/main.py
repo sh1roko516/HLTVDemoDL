@@ -8,6 +8,21 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+
+
+def _load_app_icon() -> "QIcon":
+    """加载应用图标（assets/hltv.ico，回退 hltv.png）。"""
+    from PySide6.QtGui import QIcon
+
+    assets = Path(__file__).resolve().parent / "assets"
+    for name in ("hltv.ico", "hltv.png"):
+        path = assets / name
+        if path.exists():
+            icon = QIcon(str(path))
+            if not icon.isNull():
+                return icon
+    return QIcon()
 
 
 def main() -> int:
@@ -21,6 +36,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("HLTV Demo 下载器")
     app.setOrganizationName("hltv-demo-dl")
+    app.setWindowIcon(_load_app_icon())  # 应用图标（HLTV logo）
 
     config = AppConfig.load()
     window = MainWindow(config)
