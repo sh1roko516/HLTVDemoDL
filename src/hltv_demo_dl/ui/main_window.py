@@ -461,6 +461,10 @@ class MainWindow(FluentWindow):
     def closeEvent(self, event) -> None:
         """退出前停止下载线程、关闭网络连接与浏览器进程。"""
         self.manager.stop()
+        # 丢弃尚未开始的后台解析任务，并等待运行中的任务收尾，
+        # 避免窗口销毁后任务信号找不到接收者而报错
+        self.thread_pool.clear()
+        self.thread_pool.waitForDone(1000)
         self.client.close()
         try:
             from ..browser import close_browser

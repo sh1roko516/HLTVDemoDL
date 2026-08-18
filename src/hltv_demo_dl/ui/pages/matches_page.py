@@ -8,12 +8,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QSplitter,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -27,7 +28,6 @@ from qfluentwidgets import (
     PrimaryPushButton,
     PushButton,
     RoundMenu,
-    StrongBodyLabel,
     SubtitleLabel,
     TableWidget,
 )
@@ -116,13 +116,18 @@ class MatchesPage(QWidget):
         self.match_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.match_table.customContextMenuRequested.connect(self._on_context_menu)
 
-        # 右侧：冠军队伍信息面板（解析活动后显示）
-        content_row = QHBoxLayout()
-        content_row.addWidget(self.match_table, 1)
+        # 右侧：冠军队伍信息面板（解析活动后显示；可拖动分隔条调整宽度）
+        content_row = QSplitter(Qt.Orientation.Horizontal)
+        content_row.addWidget(self.match_table)
         self.champion_panel = ChampionPanel()
         self.champion_panel.setVisible(False)
         content_row.addWidget(self.champion_panel)
-        layout.addLayout(content_row, 1)
+        content_row.setStretchFactor(0, 1)
+        content_row.setStretchFactor(1, 0)
+        content_row.setCollapsible(0, False)
+        content_row.setCollapsible(1, False)
+        content_row.setSizes([900, 240])
+        layout.addWidget(content_row, 1)
 
         # 操作按钮
         btn_row = QHBoxLayout()
@@ -296,11 +301,19 @@ class MatchesPage(QWidget):
 
 
 class ChampionPanel(CardWidget):
-    """冠军队伍信息面板：徽标 + 队伍名 + 五名选手代号。"""
+    """冠军队伍信息面板：徽标 + 队伍名 + 五名选手代号。
+
+    徽标自动抠除白色背景（仅当图片角落确为白色背景时），
+    大小随面板宽度自动缩放。
+    """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setFixedWidth(240)
+        # 宽度可调（由 QSplitter 拖动），徽标随宽度缩放
+        self.setMinimumWidth(200)
+        self.setMaximumWidth(360)
+
+        self._logo_image: QImage | None = None  # 抠白后的原始徽标图
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(20, 16, 20, 16)
@@ -309,17 +322,13 @@ class ChampionPanel(CardWidget):
 
         layout.addWidget(SubtitleLabel("冠军队伍"), alignment=Qt.AlignmentFlag.AlignCenter)
 
-        # 队伍徽标（72x72，加载失败时显示占位）
+        # 队伍徽标（尺寸随面板宽度变化）
         self.logo_label = QLabel()
-        self.logo_label.setFixedSize(72, 72)
         self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.logo_label.setStyleSheet(
-            "border: 1px dashed rgba(127,127,127,0.6); border-radius: 8px; font-size: 26px;"
-        )
-        self.logo_label.setText("🏆")
         layout.addWidget(self.logo_label, alignment=Qt.AlignmentFlag.AlignCenter)
 
-        self.name_label = StrongBodyLabel("")
+        # 队伍名称（SubtitleLabel：比常规正文大一号）
+        self.name_label = SubtitleLabel("")
         self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.name_label)
 
@@ -328,6 +337,25 @@ class ChampionPanel(CardWidget):
         layout.addWidget(self.players_label)
         layout.addStretch(1)
 
+        self._show_placeholder()
+
+    # ------------------------------------------------------------------
+    # 徽标处理
+    # ------------------------------------------------------------------
+    def _logo_display_size(self) -> int:
+        """徽标显示尺寸：随面板宽度变化（约 55% 宽，限 64~200）。"""
+        return max(64, min(200, int(self.width() * 0.55)))
+
+    def _show_placeholder(self) -> None:
+        """无徽标时显示占位框与奖杯符号。"""
+        self._logo_image = None
+        self.logo_label.setFixedSize(72, 72)
+        self.logo_label.setStyleSheet(
+            "border: 1px dashed rgba(127,127,127,0.6); border-radius: 8px; font-size: 26px;"
+        )
+        self.logo_label.setText("🏆")
+        self.logo_label.setPixmap(QPixmap())
+
     def set_champion(self, champion: Champion | None) -> None:
         """填充冠军信息；None 时隐藏面板。"""
         if champion is None:
@@ -335,21 +363,81 @@ class ChampionPanel(CardWidget):
             return
         self.name_label.setText(champion.team_name)
         self.players_label.setText("\n".join(champion.players))
-        self.logo_label.setPixmap(QPixmap())  # 清空旧徽标
-        self.logo_label.setText("🏆")
+        self._show_placeholder()
         self.setVisible(True)
 
     def set_champion_logo(self, data: bytes) -> None:
-        """设置队伍徽标（后台线程下载完成后调用）。"""
+        """设置队伍徽标（后台线程下载完成后调用），自动抠白并按面板缩放。"""
         if not data:
             return
-        pixmap = QPixmap()
-        if pixmap.loadFromData(data):
-            scaled = pixmap.scaled(
-                64,
-                64,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-            self.logo_label.setPixmap(scaled)
-            self.logo_label.setText("")
+        image = QImage()
+        if not image.loadFromData(data):
+            return
+        if _has_white_background(image):
+            image = _remove_white_background(image)
+        self._logo_image = image
+        self.logo_label.setStyleSheet("")  # 去掉占位虚线框
+        self.logo_label.setText("")
+        self._apply_logo_size()
+
+    def _apply_logo_size(self) -> None:
+        """按面板宽度重新缩放徽标。"""
+        if self._logo_image is None:
+            return
+        size = self._logo_display_size()
+        self.logo_label.setFixedSize(size, size)
+        scaled = self._logo_image.scaled(
+            size - 8,
+            size - 8,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        self.logo_label.setPixmap(QPixmap.fromImage(scaled))
+
+    def resizeEvent(self, event) -> None:
+        """面板尺寸变化时徽标跟随缩放。"""
+        super().resizeEvent(event)
+        self._apply_logo_size()
+
+
+def _has_white_background(image: QImage, threshold: int = 230) -> bool:
+    """判断图片四角/边缘是否为白色背景（避免误抠掉透明背景图里的白色元素）。"""
+    w, h = image.width(), image.height()
+    if w < 4 or h < 4:
+        return False
+    points = [
+        (1, 1), (w - 2, 1), (1, h - 2), (w - 2, h - 2),   # 四角
+        (w // 2, 1), (w // 2, h - 2), (1, h // 2), (w - 2, h // 2),  # 边缘中点
+    ]
+    white = 0
+    for x, y in points:
+        c = image.pixelColor(x, y)
+        if c.alpha() > 200 and min(c.red(), c.green(), c.blue()) >= threshold:
+            white += 1
+    return white >= 5  # 超过半数采样点为白色 -> 判定为白底
+
+
+def _remove_white_background(image: QImage, threshold: int = 220) -> QImage:
+    """把接近白色的像素变为透明（线性淡出，保留浅色边缘平滑过渡）。
+
+    仅把 min(r,g,b) >= threshold 的像素按接近程度降低 alpha；
+    其余像素完全保留，避免误伤深色 logo 元素。
+    """
+    image = image.convertToFormat(QImage.Format.Format_ARGB32)
+    w, h = image.width(), image.height()
+    stride = image.bytesPerLine()
+    # bits() 在 PySide6 中返回 memoryview，拷贝成 bytearray 逐像素处理
+    data = bytearray(image.bits())  # ARGB32 小端内存顺序：B,G,R,A
+
+    span = 255 - threshold
+    for y in range(h):
+        row = y * stride
+        for x in range(w):
+            i = row + x * 4
+            white = min(data[i], data[i + 1], data[i + 2])  # B,G,R
+            if white >= threshold:
+                alpha = int(data[i + 3] * (255 - white) / span)
+                data[i + 3] = alpha
+
+    result = QImage(bytes(data), w, h, stride, QImage.Format.Format_ARGB32)
+    return result.copy()  # 复制一份，脱离 data 缓冲区

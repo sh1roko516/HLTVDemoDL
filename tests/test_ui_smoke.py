@@ -260,6 +260,59 @@ class TestFluentWindow:
         win.matches_page.set_champion(None)
         assert win.matches_page.champion_panel.isHidden()
 
+    def test_champion_logo_white_removal(self, qapp, tmp_path):
+        """徽标抠白：白底变透明，深色元素保留。"""
+        from PySide6.QtGui import QColor, QImage
+
+        from hltv_demo_dl.ui.pages.matches_page import (
+            _has_white_background,
+            _remove_white_background,
+        )
+
+        # 白底图 + 一个黑色像素
+        img = QImage(8, 8, QImage.Format.Format_RGB32)
+        img.fill(QColor("white"))
+        img.setPixelColor(4, 4, QColor("black"))
+        assert _has_white_background(img)
+        out = _remove_white_background(img)
+        assert out.pixelColor(0, 0).alpha() == 0       # 角落白色 -> 透明
+        assert out.pixelColor(4, 4).alpha() == 255     # 黑色元素保留
+
+        # 透明背景 + 白色元素：不应误判为白底（防止误抠）
+        img2 = QImage(8, 8, QImage.Format.Format_ARGB32)
+        img2.fill(QColor(0, 0, 0, 0))
+        img2.setPixelColor(4, 4, QColor("white"))
+        assert not _has_white_background(img2)
+
+    def test_champion_logo_scales_with_panel(self, qapp, tmp_path):
+        """徽标大小随栏位（面板）宽度变化。"""
+        from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+        from PySide6.QtGui import QColor, QImage
+
+        win = MainWindow(_make_config(tmp_path))
+        panel = win.matches_page.champion_panel
+
+        img = QImage(64, 64, QImage.Format.Format_RGB32)
+        img.fill(QColor("red"))
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        img.save(buf, "PNG")
+        panel.set_champion_logo(bytes(ba))
+        assert panel._logo_image is not None
+        assert not panel.logo_label.pixmap().isNull()
+        # 展示尺寸随面板宽度变化（面板可拖动 200~360 宽）
+        # 未显示的面板 resize 事件会延迟派发，这里显式应用一次
+        panel.resize(240, 300)
+        panel._apply_logo_size()
+        size = panel._logo_display_size()
+        assert size == 132  # 240 * 0.55
+        assert panel.logo_label.pixmap().width() == size - 8
+        panel.resize(360, 300)
+        panel._apply_logo_size()
+        assert panel._logo_display_size() > size  # 面板变宽 -> 徽标变大
+        assert panel.logo_label.pixmap().width() == panel._logo_display_size() - 8
+
     def test_copy_text(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
         win.copy_text("https://example.com/x")
