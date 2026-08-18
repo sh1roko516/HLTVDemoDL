@@ -171,6 +171,7 @@ class MainWindow(FluentWindow):
         event, matches = result
         self.current_event = event
         self.match_details.clear()
+        self.matches_page.set_event(event)
         self.matches_page.set_matches(matches)
         # 记录历史链接
         url = self.matches_page.event_combo.currentText().strip()

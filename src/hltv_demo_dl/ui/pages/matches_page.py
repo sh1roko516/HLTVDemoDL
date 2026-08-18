@@ -28,7 +28,7 @@ from qfluentwidgets import (
     TableWidget,
 )
 
-from ...models import Match
+from ...models import Event, Match
 
 if TYPE_CHECKING:
     from ..main_window import MainWindow
@@ -84,6 +84,11 @@ class MatchesPage(QWidget):
         self.progress_bar.setVisible(False)
         layout.addWidget(self.progress_bar)
 
+        # 当前活动标题（解析成功后显示）
+        self.event_label = SubtitleLabel("")
+        self.event_label.setVisible(False)
+        layout.addWidget(self.event_label)
+
         # 比赛列表（所有列可自由拖动调整宽度）
         self.match_table = TableWidget(self)
         self.match_table.setColumnCount(6)
@@ -131,6 +136,11 @@ class MatchesPage(QWidget):
         """显示/隐藏解析中的不确定进度条，并联动解析按钮。"""
         self.progress_bar.setVisible(visible)
         self.parse_btn.setEnabled(not visible)
+
+    def set_event(self, event: Event) -> None:
+        """解析成功后显示活动标题。"""
+        self.event_label.setText(f"活动：{event.name}（ID {event.id}）")
+        self.event_label.setVisible(True)
 
     def set_matches(self, matches: list[Match]) -> None:
         """填充比赛列表并刷新本地状态。"""

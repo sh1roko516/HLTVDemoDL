@@ -228,6 +228,17 @@ class TestFluentWindow:
         win.matches_page.refresh_local_status()
         assert win.matches_page.match_table.item(0, 5).text() == "✔ 已下载"
 
+    def test_event_title_label(self, qapp, tmp_path):
+        """解析活动成功后，页面显示活动标题。"""
+        win = MainWindow(_make_config(tmp_path))
+        # 初始隐藏
+        assert win.matches_page.event_label.isHidden()
+        win.current_event = _make_event()
+        win.matches_page.set_event(_make_event())
+        assert not win.matches_page.event_label.isHidden()
+        assert "IEM Cologne Major 2026" in win.matches_page.event_label.text()
+        assert "8301" in win.matches_page.event_label.text()
+
     def test_copy_text(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
         win.copy_text("https://example.com/x")
