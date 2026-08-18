@@ -28,7 +28,7 @@ from qfluentwidgets import (
 from ..config import AppConfig
 from ..downloader import DownloadManager
 from ..hltv_client import HLTVClient
-from ..models import DownloadTask, Event, MapGame, Match, MatchDetail
+from ..models import Champion, DownloadTask, Event, MapGame, Match, MatchDetail
 from ..parser import parse_event_id
 from ..utils import sanitize_filename, unique_path
 from .pages.detail_page import DetailPage
@@ -155,23 +155,42 @@ class MainWindow(FluentWindow):
 
     def _fetch_event_matches(
         self, url: str, progress=None
-    ) -> tuple[Event, list[Match]]:
-        """后台：获取活动信息 + 全部比赛列表。"""
+    ) -> tuple[Event, list[Match], Champion | None]:
+        """后台：获取活动信息 + 冠军队伍 + 全部比赛列表。"""
         if progress:
             progress("正在获取活动信息…")
-        event = self.client.get_event(url)
+        event, champion = self.client.get_event_full(url)
+        if champion and champion.team_url:
+            if progress:
+                progress(f"正在获取冠军队伍《{champion.team_name}》名单…")
+            try:
+                champion.players = self.client.get_team_players(champion.team_url)
+            except Exception:
+                pass  # 名单获取失败不影响其余流程
         if progress:
             progress(f"正在获取活动《{event.name}》的比赛列表…")
         matches = self.client.list_matches(event)
-        return event, matches
+        return event, matches, champion
+
+    def load_champion_logo(self, champion) -> None:
+        """后台下载冠军队伍徽标图片。"""
+        if not champion or not champion.logo_url:
+            return
+        runner = TaskRunner(self.client.fetch_bytes, champion.logo_url)
+        runner.signals.done.connect(
+            lambda data: self.matches_page.set_champion_logo(data)
+        )
+        runner.signals.error.connect(lambda err: None)  # 徽标加载失败可忽略
+        self.thread_pool.start(runner)
 
     def _on_event_loaded(self, result) -> None:
-        """活动解析完成：填充比赛表格。"""
+        """活动解析完成：填充比赛表格与冠军信息。"""
         self.matches_page.show_parsing(False)
-        event, matches = result
+        event, matches, champion = result
         self.current_event = event
         self.match_details.clear()
         self.matches_page.set_event(event)
+        self.matches_page.set_champion(champion)
         self.matches_page.set_matches(matches)
         # 记录历史链接
         url = self.matches_page.event_combo.currentText().strip()

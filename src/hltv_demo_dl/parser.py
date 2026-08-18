@@ -15,7 +15,7 @@ from urllib.parse import urljoin
 
 from bs4 import BeautifulSoup, Tag
 
-from .models import DemoLink, Event, MapGame, Match, MatchDetail
+from .models import Champion, DemoLink, Event, MapGame, Match, MatchDetail
 
 # ---------------------------------------------------------------------------
 # 正则
@@ -124,6 +124,58 @@ def parse_event_page(html: str, url: str) -> Event:
         name = url.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
     event_id = parse_event_id(url)
     return Event(id=event_id or 0, name=name, url=url)
+
+
+def parse_event_champion(html: str, page_url: str) -> Champion | None:
+    """解析活动页的冠军队伍（1st 名次区块）。
+
+    结构：.placements-holder > .placements > .col.top-placement > .placement
+    内含队伍链接（.team a）与徽标（.team-logo img）。
+    解析不到（如活动未结束）时返回 None。
+    """
+    soup = _soup(html)
+    holder = soup.select_one(
+        ".placements-holder .placements .col.top-placement .placement"
+    ) or soup.select_one(".col.top-placement .placement")
+    if holder is None:
+        return None
+
+    team_el = holder.select_one(".team a")
+    name = _text(team_el) if team_el is not None else ""
+    if not name:
+        return None
+
+    team_url = _abs(page_url, team_el.get("href")) if team_el is not None else ""
+
+    logo_url = ""
+    logo_el = holder.select_one(".team-logo img")
+    if logo_el is not None:
+        # 优先 srcset 里的 2x 图（更大），否则用 src
+        srcset = logo_el.get("srcset") or ""
+        if srcset:
+            first = srcset.split(",")[0].strip().split(" ")[0]
+            logo_url = _abs(page_url, first)
+        else:
+            logo_url = _abs(page_url, logo_el.get("src") or "")
+
+    return Champion(team_name=name, team_url=team_url, logo_url=logo_url)
+
+
+def parse_team_players(html: str) -> list[str]:
+    """解析战队页的当前阵容选手代号。
+
+    结构：.bodyshot-team 内每个选手是 a.col-custom，
+    代号在 .text-ellipsis.bold 里，按页面顺序即阵容顺序。
+    """
+    soup = _soup(html)
+    return [
+        nick
+        for nick in (
+            _text(el)
+            for el in soup.select(".bodyshot-team a .text-ellipsis.bold")
+        )
+        if nick
+    ]
 
 
 # ---------------------------------------------------------------------------

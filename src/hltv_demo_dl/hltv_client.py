@@ -18,8 +18,14 @@ import time
 from typing import Callable, Iterator
 
 from .config import AppConfig
-from .models import DemoLink, Event, Match, MatchDetail
-from .parser import parse_event_page, parse_match_page, parse_results_page
+from .models import Champion, DemoLink, Event, Match, MatchDetail
+from .parser import (
+    parse_event_champion,
+    parse_event_page,
+    parse_match_page,
+    parse_results_page,
+    parse_team_players,
+)
 
 
 class HLTVError(Exception):
@@ -82,6 +88,10 @@ class _BaseBackend:
     ) -> StreamResponse:
         raise NotImplementedError
 
+    def get_bytes(self, url: str, headers: dict, timeout: float) -> bytes:
+        """下载原始字节（如队伍徽标图片）；非 2xx 抛异常。"""
+        raise NotImplementedError
+
     def close(self) -> None:
         pass
 
@@ -135,6 +145,11 @@ class CurlCffiBackend(_BaseBackend):
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", message="chunk_size is ignored")
             yield from resp.iter_content(chunk_size=size)
+
+    def get_bytes(self, url: str, headers: dict, timeout: float) -> bytes:
+        resp = self._session.get(url, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+        return resp.content
 
     def close(self) -> None:
         try:
@@ -190,6 +205,11 @@ class HttpxBackend(_BaseBackend):
             close_fn=resp.close,
             final_url=str(resp.url),
         )
+
+    def get_bytes(self, url: str, headers: dict, timeout: float) -> bytes:
+        resp = self._client.get(url, headers=headers)
+        resp.raise_for_status()
+        return resp.content
 
     def close(self) -> None:
         try:
@@ -369,6 +389,28 @@ class HLTVClient:
         """获取活动信息（名称/ID）。"""
         html = self._request_html(event_url)
         return parse_event_page(html, event_url)
+
+    def get_event_full(self, event_url: str) -> tuple[Event, Champion | None]:
+        """获取活动信息与冠军队伍（一次请求同时解析）。
+
+        冠军解析不到（如活动未结束）时 Champion 为 None。
+        """
+        html = self._request_html(event_url)
+        event = parse_event_page(html, event_url)
+        champion = parse_event_champion(html, event_url)
+        return event, champion
+
+    def get_team_players(self, team_url: str) -> list[str]:
+        """获取战队页的当前阵容选手代号。"""
+        html = self._request_html(team_url)
+        return parse_team_players(html)
+
+    def fetch_bytes(self, url: str) -> bytes:
+        """下载原始字节（如队伍徽标图片），供 UI 展示。"""
+        resp = self._backend.get_bytes(
+            url, self._browser_headers(), self._config.timeout
+        )
+        return resp
 
     def list_matches(self, event: Event) -> list[Match]:
         """获取活动下的全部比赛（自动翻页）。

@@ -14,10 +14,12 @@ import pytest
 
 from hltv_demo_dl.models import Event
 from hltv_demo_dl.parser import (
+    parse_event_champion,
     parse_event_id,
     parse_event_page,
     parse_match_page,
     parse_results_page,
+    parse_team_players,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -59,6 +61,64 @@ class TestEventPage:
         ev = parse_event_page(_load("event_8301.html"), "https://www.hltv.org/events/8301/x")
         assert ev.id == 8301
         assert "IEM Cologne Major 2026" in ev.name
+
+
+class TestEventChampion:
+    def test_parse_champion(self):
+        html = """
+        <div class="placements-holder">
+          <div class="placements">
+            <div class="col top-placement">
+              <div class="placement">
+                <div class="team"><a href="/team/11283/falcons">Falcons</a></div>
+                <div>1st</div>
+                <div class="prize">$500,000</div>
+                <div class="team-logo"><img alt="Falcons" src="https://img-cdn.hltv.org/teamlogo/x.png"/></div>
+              </div>
+            </div>
+          </div>
+        </div>
+        """
+        champ = parse_event_champion(html, "https://www.hltv.org/events/8301/x")
+        assert champ is not None
+        assert champ.team_name == "Falcons"
+        assert champ.team_url == "https://www.hltv.org/team/11283/falcons"
+        assert "img-cdn.hltv.org" in champ.logo_url
+
+    def test_parse_champion_prefers_srcset(self):
+        html = """
+        <div class="placements-holder"><div class="placements">
+          <div class="col top-placement"><div class="placement">
+            <div class="team"><a href="/team/1/x">T</a></div>
+            <div class="team-logo"><img src="https://cdn/x.png"
+              srcset="https://cdn/x@2x.png 2x, https://cdn/x@3x.png 3x"/></div>
+          </div></div>
+        </div></div>
+        """
+        champ = parse_event_champion(html, "https://www.hltv.org/events/1/x")
+        assert champ.logo_url == "https://cdn/x@2x.png"
+
+    def test_parse_champion_none(self):
+        assert (
+            parse_event_champion("<html><body></body></html>", "https://www.hltv.org/")
+            is None
+        )
+
+    def test_parse_team_players(self):
+        html = '<div class="bodyshot-team g-grid">' + "".join(
+            f'<a class="col-custom" href="/player/{i}/x">'
+            f'<div class="text-ellipsis nickname-container">'
+            f'<div class="playerFlagName"><span class="text-ellipsis bold">{n}</span></div>'
+            f"</div></a>"
+            for i, n in enumerate(["karrigan", "NiKo", "TeSeS", "m0NESY", "kyousuke"])
+        ) + "</div>"
+        assert parse_team_players(html) == [
+            "karrigan",
+            "NiKo",
+            "TeSeS",
+            "m0NESY",
+            "kyousuke",
+        ]
 
 
 # ---------------------------------------------------------------------------

@@ -8,27 +8,31 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
     QHeaderView,
+    QLabel,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 from qfluentwidgets import (
     BodyLabel,
+    CardWidget,
     EditableComboBox,
     FluentIcon,
     IndeterminateProgressBar,
     PrimaryPushButton,
     PushButton,
     RoundMenu,
+    StrongBodyLabel,
     SubtitleLabel,
     TableWidget,
 )
 
-from ...models import Event, Match
+from ...models import Champion, Event, Match
 
 if TYPE_CHECKING:
     from ..main_window import MainWindow
@@ -111,7 +115,14 @@ class MatchesPage(QWidget):
         self.match_table.itemDoubleClicked.connect(self._on_row_double_clicked)
         self.match_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.match_table.customContextMenuRequested.connect(self._on_context_menu)
-        layout.addWidget(self.match_table, 1)
+
+        # 右侧：冠军队伍信息面板（解析活动后显示）
+        content_row = QHBoxLayout()
+        content_row.addWidget(self.match_table, 1)
+        self.champion_panel = ChampionPanel()
+        self.champion_panel.setVisible(False)
+        content_row.addWidget(self.champion_panel)
+        layout.addLayout(content_row, 1)
 
         # 操作按钮
         btn_row = QHBoxLayout()
@@ -141,6 +152,16 @@ class MatchesPage(QWidget):
         """解析成功后显示活动标题。"""
         self.event_label.setText(f"活动：{event.name}（ID {event.id}）")
         self.event_label.setVisible(True)
+
+    def set_champion(self, champion: Champion | None) -> None:
+        """显示冠军队伍信息面板（解析不到则隐藏）。"""
+        self.champion_panel.set_champion(champion)
+        if champion:
+            self.win.load_champion_logo(champion)
+
+    def set_champion_logo(self, data: bytes) -> None:
+        """后台下载到的队伍徽标。"""
+        self.champion_panel.set_champion_logo(data)
 
     def set_matches(self, matches: list[Match]) -> None:
         """填充比赛列表并刷新本地状态。"""
@@ -272,3 +293,63 @@ class MatchesPage(QWidget):
             if item.checkState() == Qt.CheckState.Checked
             else Qt.CheckState.Checked
         )
+
+
+class ChampionPanel(CardWidget):
+    """冠军队伍信息面板：徽标 + 队伍名 + 五名选手代号。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedWidth(240)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 16, 20, 16)
+        layout.setSpacing(10)
+        layout.setAlignment(Qt.AlignmentFlag.AlignTop)
+
+        layout.addWidget(SubtitleLabel("冠军队伍"), alignment=Qt.AlignmentFlag.AlignCenter)
+
+        # 队伍徽标（72x72，加载失败时显示占位）
+        self.logo_label = QLabel()
+        self.logo_label.setFixedSize(72, 72)
+        self.logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.logo_label.setStyleSheet(
+            "border: 1px dashed rgba(127,127,127,0.6); border-radius: 8px; font-size: 26px;"
+        )
+        self.logo_label.setText("🏆")
+        layout.addWidget(self.logo_label, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        self.name_label = StrongBodyLabel("")
+        self.name_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.name_label)
+
+        self.players_label = BodyLabel("")
+        self.players_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(self.players_label)
+        layout.addStretch(1)
+
+    def set_champion(self, champion: Champion | None) -> None:
+        """填充冠军信息；None 时隐藏面板。"""
+        if champion is None:
+            self.setVisible(False)
+            return
+        self.name_label.setText(champion.team_name)
+        self.players_label.setText("\n".join(champion.players))
+        self.logo_label.setPixmap(QPixmap())  # 清空旧徽标
+        self.logo_label.setText("🏆")
+        self.setVisible(True)
+
+    def set_champion_logo(self, data: bytes) -> None:
+        """设置队伍徽标（后台线程下载完成后调用）。"""
+        if not data:
+            return
+        pixmap = QPixmap()
+        if pixmap.loadFromData(data):
+            scaled = pixmap.scaled(
+                64,
+                64,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            self.logo_label.setPixmap(scaled)
+            self.logo_label.setText("")

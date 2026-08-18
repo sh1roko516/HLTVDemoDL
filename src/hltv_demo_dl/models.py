@@ -73,6 +73,16 @@ class Event:
 
 
 @dataclass(slots=True)
+class Champion:
+    """活动冠军队伍信息。"""
+
+    team_name: str                    # 队伍名，如 "Falcons"
+    team_url: str = ""                # 战队页链接（用于抓取选手名单）
+    logo_url: str = ""                # 队伍徽标图片地址
+    players: list[str] = field(default_factory=list)  # 五名选手代号
+
+
+@dataclass(slots=True)
 class Match:
     """HLTV 比赛（一场两个队伍之间的比赛）。"""
 

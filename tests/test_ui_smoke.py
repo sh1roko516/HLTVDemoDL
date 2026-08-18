@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
 from hltv_demo_dl.config import AppConfig
-from hltv_demo_dl.models import DemoLink, Event, MapGame, Match, MatchDetail
+from hltv_demo_dl.models import Champion, DemoLink, Event, MapGame, Match, MatchDetail
 from hltv_demo_dl.ui.main_window import MainWindow
 
 DATA_ROLE = Qt.ItemDataRole.UserRole
@@ -238,6 +238,27 @@ class TestFluentWindow:
         assert not win.matches_page.event_label.isHidden()
         assert "IEM Cologne Major 2026" in win.matches_page.event_label.text()
         assert "8301" in win.matches_page.event_label.text()
+
+    def test_champion_panel(self, qapp, tmp_path):
+        """解析活动后右侧显示冠军队伍：队名 + 五名选手代号。"""
+        win = MainWindow(_make_config(tmp_path))
+        # 初始隐藏
+        assert win.matches_page.champion_panel.isHidden()
+        # 设置冠军（无徽标 URL，避免触发网络）
+        champ = Champion(
+            team_name="Falcons",
+            team_url="https://www.hltv.org/team/11283/falcons",
+            players=["karrigan", "NiKo", "TeSeS", "m0NESY", "kyousuke"],
+        )
+        win.matches_page.set_champion(champ)
+        assert not win.matches_page.champion_panel.isHidden()
+        assert "Falcons" in win.matches_page.champion_panel.name_label.text()
+        players_text = win.matches_page.champion_panel.players_label.text()
+        for nick in ("karrigan", "NiKo", "TeSeS", "m0NESY", "kyousuke"):
+            assert nick in players_text
+        # 无冠军时隐藏
+        win.matches_page.set_champion(None)
+        assert win.matches_page.champion_panel.isHidden()
 
     def test_copy_text(self, qapp, tmp_path):
         win = MainWindow(_make_config(tmp_path))
